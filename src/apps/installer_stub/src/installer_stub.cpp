@@ -246,6 +246,8 @@ std::wstring g_appNameUi = L"Installer";
 std::wstring g_launchExe;
 std::wstring g_launchDir;
 bool g_launchAfterInstall = false;
+std::wstring g_pendingSelfDeleteExe;
+std::wstring g_pendingSelfDeleteDir;
 
 // ============================================================================
 // UI Helper Functions
@@ -753,19 +755,10 @@ bool UninstallSelf() {
     }
   }
 
-  // Self-delete only if we are running from Uninstall.exe (not setup.exe)
+  // Defer self-delete until wWinMain exits so Uninstall.exe is no longer locked
   if (_wcsicmp(exePath.filename().c_str(), L"Uninstall.exe") == 0) {
-    std::wstring deleteCmd = L"/C ping 127.0.0.1 -n 3 > nul & del /f /q \"" +
-                             exePath.wstring() + L"\" & rmdir /s /q \"" +
-                             installDirPath.wstring() + L"\"";
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NO_CONSOLE;
-    sei.lpVerb = L"open";
-    sei.lpFile = L"cmd.exe";
-    sei.lpParameters = deleteCmd.c_str();
-    sei.nShow = SW_HIDE;
-    ShellExecuteExW(&sei);
+    g_pendingSelfDeleteExe = exePath.wstring();
+    g_pendingSelfDeleteDir = installDirPath.wstring();
   }
 
   HKEY hUninstall = nullptr;
@@ -1100,5 +1093,29 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     DeleteObject(g_titleFont);
   if (g_textFont)
     DeleteObject(g_textFont);
+
+  if (!g_pendingSelfDeleteExe.empty()) {
+    wchar_t tempDir[MAX_PATH];
+    DWORD tempLen = GetTempPathW(MAX_PATH, tempDir);
+    std::wstring workingDir = (tempLen > 0 && tempLen < MAX_PATH) ? tempDir : L"C:\\";
+
+    std::wstring deleteCmd =
+        L"/C for /L %i in (1,1,10) do ("
+        L"del /f /q \"" + g_pendingSelfDeleteExe + L"\" >nul 2>&1 & "
+        L"if not exist \"" + g_pendingSelfDeleteExe + L"\" ("
+        L"rmdir /s /q \"" + g_pendingSelfDeleteDir + L"\" >nul 2>&1 & exit /b 0"
+        L") & ping 127.0.0.1 -n 2 >nul)";
+
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NO_CONSOLE;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = deleteCmd.c_str();
+    sei.lpDirectory = workingDir.c_str();
+    sei.nShow = SW_HIDE;
+    ShellExecuteExW(&sei);
+  }
+
   return 0;
 }
