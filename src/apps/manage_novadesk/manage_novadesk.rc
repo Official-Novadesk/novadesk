@@ -29,16 +29,6 @@ LANGUAGE 9, 1
 
 IDI_MANAGE_NOVADESK ICON "..\\assets\\icon.ico"
 
-/////////////////////////////////////////////////////////////////////////////
-//
-// PNG (log level icons)
-//
-
-IDB_LOG_DEBUG   PNG "..\\assets\\images\\logs_icons\\debug.png"
-IDB_LOG_ERROR   PNG "..\\assets\\images\\logs_icons\\error.png"
-IDB_LOG_INFO    PNG "..\\assets\\images\\logs_icons\\info.png"
-IDB_LOG_WARNING PNG "..\\assets\\images\\logs_icons\\warning.png"
-
 #endif
 /////////////////////////////////////////////////////////////////////////////
 
@@ -57,8 +47,8 @@ IDB_LOG_WARNING PNG "..\\assets\\images\\logs_icons\\warning.png"
 //
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,9,14,0
- PRODUCTVERSION 0,9,14,0
+ FILEVERSION 0,9,13,0
+ PRODUCTVERSION 0,9,13,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -75,12 +65,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "OfficialNovadesk"
             VALUE "FileDescription", "Manage Novadesk"
-            VALUE "FileVersion", "0.9.14.0"
+            VALUE "FileVersion", "0.9.13.0"
             VALUE "InternalName", "manage_novadesk.exe"
             VALUE "LegalCopyright", "Copyright (C) 2026 OfficialNovadesk"
             VALUE "OriginalFilename", "manage_novadesk.exe"
             VALUE "ProductName", "Novadesk"
-            VALUE "ProductVersion", "0.9.14.0"
+            VALUE "ProductVersion", "0.9.13.0"
         END
     END
     BLOCK "VarFileInfo"

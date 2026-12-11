@@ -80,6 +80,9 @@
     <Manifest>
       <AdditionalManifestFiles>$(ProjectDir)Novadesk.exe.manifest%(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
+    <PostBuildEvent>
+      <Command>powershell -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\..\CopyItems.ps1" -Configuration "$(Configuration)" -Platform "$(Platform)"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -113,12 +116,12 @@
     <Manifest>
       <AdditionalManifestFiles>$(ProjectDir)Novadesk.exe.manifest%(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
+    <PostBuildEvent>
+      <Command>powershell -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\..\CopyItems.ps1" -Configuration "$(Configuration)" -Platform "$(Platform)"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="render\FontDownloader.cpp" />
-    <ClCompile Include="render\FontCache.cpp" />
-    <ClCompile Include="render\HttpDiskCache.cpp" />
-    <ClCompile Include="render\ImageCache.cpp" />
     <ClCompile Include="..\..\third_party\woff2\font.cc" />
     <ClCompile Include="..\..\third_party\woff2\glyph.cc" />
     <ClCompile Include="..\..\third_party\woff2\normalize.cc" />
@@ -146,18 +149,9 @@
     <ClCompile Include="domain\DesktopManager.cpp" />
     <ClCompile Include="domain\InputBoxContextMenuHelper.cpp" />
     <ClCompile Include="domain\ColorPickerPopup.cpp" />
-    <ClCompile Include="domain\OptionListPopup.cpp" />
     <ClCompile Include="domain\Novadesk.cpp" />
     <ClCompile Include="domain\Widget.cpp" />
     <ClCompile Include="domain\WidgetContextMenuHelper.cpp" />
-    <ClCompile Include="domain\WidgetSettings.cpp" />
-    <ClCompile Include="domain\SettingsPanel.cpp" />
-    <ClCompile Include="domain\SettingsPanelTheme.cpp" />
-    <ClCompile Include="..\..\common\Dialog.cpp" />
-    <ClCompile Include="..\..\common\DpiUtil.cpp" />
-    <ClCompile Include="..\..\common\ControlTemplate.cpp" />
-    <ClCompile Include="..\..\common\FontUtil.cpp" />
-    <ClCompile Include="..\..\common\WindowsTheme.cpp" />
     <ClCompile Include="domain\WidgetLayoutHelper.cpp" />
     <ClCompile Include="domain\ScrollbarRenderer.cpp" />
     <ClCompile Include="domain\WidgetDropTarget.cpp" />
@@ -191,11 +185,6 @@
     <ClCompile Include="render\TextElement.cpp" />
     <ClCompile Include="render\InputBoxElement.cpp" />
     <ClCompile Include="render\ColorPickerElement.cpp" />
-    <ClCompile Include="render\ToggleSwitchElement.cpp" />
-    <ClCompile Include="render\CheckBoxElement.cpp" />
-    <ClCompile Include="render\SliderElement.cpp" />
-    <ClCompile Include="render\DropDownElement.cpp" />
-    <ClCompile Include="render\ComboBoxElement.cpp" />
     <ClCompile Include="render\Tooltip.cpp" />
     <ClCompile Include="scripting\quickjs\engine\JSEngine.cpp" />
     <ClCompile Include="scripting\quickjs\modules\FSModule.cpp" />
@@ -215,11 +204,6 @@
     <ClCompile Include="scripting\quickjs\parser\PropertyParserText.cpp" />
     <ClCompile Include="scripting\quickjs\parser\PropertyParserInputBox.cpp" />
     <ClCompile Include="scripting\quickjs\parser\PropertyParserColorPicker.cpp" />
-    <ClCompile Include="scripting\quickjs\parser\PropertyParserToggleSwitch.cpp" />
-    <ClCompile Include="scripting\quickjs\parser\PropertyParserCheckBox.cpp" />
-    <ClCompile Include="scripting\quickjs\parser\PropertyParserSlider.cpp" />
-    <ClCompile Include="scripting\quickjs\parser\PropertyParserDropDown.cpp" />
-    <ClCompile Include="scripting\quickjs\parser\PropertyParserComboBox.cpp" />
     <ClCompile Include="scripting\quickjs\parser\PropertyParserWidgetWindow.cpp" />
     <ClCompile Include="shared\FileUtils.cpp" />
     <ClCompile Include="shared\Logging.cpp" />
@@ -228,14 +212,7 @@
     <ClCompile Include="shared\Settings.cpp" />
     <ClCompile Include="shared\System.cpp" />
     <ClCompile Include="shared\Utils.cpp" />
-    <ClCompile Include="..\..\common\CommonSettings.cpp" />
-    <ClCompile Include="..\..\common\Localization.cpp">
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
-    <ClCompile Include="..\..\common\AppPaths.cpp" />
-    <ClCompile Include="..\..\common\NovadeskPaths.cpp" />
-    <ClCompile Include="..\..\common\ZipUtils.cpp" />
-    <ClCompile Include="..\..\common\StringUtils.cpp" />
+    <ClCompile Include="shared\ZipUtils.cpp" />
     <ClCompile Include="..\..\third_party\zlib\adler32.c">
       <AdditionalOptions>/w %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
@@ -289,24 +266,13 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\common\ZipUtils.h" />
-    <ClInclude Include="..\..\common\StringUtils.h" />
-    <ClInclude Include="..\..\common\CommonSettings.h" />
-    <ClInclude Include="..\..\common\Localization.h" />
-    <ClInclude Include="..\..\common\AppPaths.h" />
-    <ClInclude Include="..\..\common\NovadeskPaths.h" />
+    <ClInclude Include="shared\ZipUtils.h" />
     <ClInclude Include="domain\DesktopManager.h" />
     <ClInclude Include="domain\InputBoxContextMenuHelper.h" />
     <ClInclude Include="domain\ColorPickerPopup.h" />
-    <ClInclude Include="domain\OptionListPopup.h" />
-    <ClInclude Include="render\OptionListHost.h" />
     <ClInclude Include="domain\Novadesk.h" />
     <ClInclude Include="domain\Widget.h" />
     <ClInclude Include="domain\WidgetContextMenuHelper.h" />
-    <ClInclude Include="domain\WidgetSettings.h" />
-    <ClInclude Include="domain\SettingsPanel.h" />
-    <ClInclude Include="domain\SettingsPanelTheme.h" />
-    <ClInclude Include="..\..\common\WindowsTheme.h" />
     <ClInclude Include="domain\WidgetLayoutHelper.h" />
     <ClInclude Include="domain\ScrollbarRenderer.h" />
     <ClInclude Include="domain\WidgetDropTarget.h" />
@@ -323,9 +289,6 @@
     <ClInclude Include="render\CursorManager.h" />
     <ClInclude Include="render\CurveShape.h" />
     <ClInclude Include="render\Direct2DHelper.h" />
-    <ClInclude Include="render\FontCache.h" />
-    <ClInclude Include="render\HttpDiskCache.h" />
-    <ClInclude Include="render\ImageCache.h" />
     <ClInclude Include="render\Element.h" />
     <ClInclude Include="render\ElementLayoutBox.h" />
     <ClInclude Include="render\EllipseShape.h" />
@@ -344,11 +307,6 @@
     <ClInclude Include="render\TextElement.h" />
     <ClInclude Include="render\InputBoxElement.h" />
     <ClInclude Include="render\ColorPickerElement.h" />
-    <ClInclude Include="render\ToggleSwitchElement.h" />
-    <ClInclude Include="render\CheckBoxElement.h" />
-    <ClInclude Include="render\SliderElement.h" />
-    <ClInclude Include="render\DropDownElement.h" />
-    <ClInclude Include="render\ComboBoxElement.h" />
     <ClInclude Include="render\Tooltip.h" />
     <ClInclude Include="scripting\quickjs\engine\JSEngine.h" />
     <ClInclude Include="scripting\quickjs\modules\FSModule.h" />
