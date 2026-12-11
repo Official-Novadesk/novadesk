@@ -1,4 +1,4 @@
-﻿/* Copyright (C) 2026 OfficialNovadesk
+/* Copyright (C) 2026 OfficialNovadesk
  *
  * This Source Code Form is subject to the terms of the GNU General Public
  * License; either version 2 of the License, or (at your option) any later
@@ -23,16 +23,11 @@
 #include "../../../Version.h"
 #include "../../domain/Novadesk.h"
 #include "../../domain/Widget.h"
-#include "../../../../common/CommonSettings.h"
-#include "../../../../common/WindowsTheme.h"
-#include "../../domain/SettingsPanel.h"
 #include "../../shared/Logging.h"
 #include "../../shared/PathUtils.h"
 #include "../../shared/Settings.h"
 #include "../../shared/System.h"
 #include "../../shared/Utils.h"
-#include "../../render/FontCache.h"
-#include "../../render/ImageCache.h"
 #include "../engine/JSEngine.h"
 #include "ModuleSystem.h"
 #include "WidgetUiBindings.h"
@@ -1113,16 +1108,6 @@ JSValue JsAppRefresh(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   return JS_UNDEFINED;
 }
 
-JSValue JsAppClearImageCache(JSContext *ctx, JSValueConst, int,
-                             JSValueConst *) {
-  return JS_NewBool(ctx, ImageCache::Clear());
-}
-
-JSValue JsAppClearFontCache(JSContext *ctx, JSValueConst, int,
-                            JSValueConst *) {
-  return JS_NewBool(ctx, FontCache::Clear());
-}
-
 JSValue JsAppExit(JSContext *ctx, JSValueConst, int, JSValueConst *) {
   (void)ctx;
   PostQuitMessage(0);
@@ -1641,42 +1626,6 @@ JSValue JsAppEnableDebugging(JSContext *ctx, JSValueConst, int argc,
   SetModuleDebug(enable);
   SetModuleSystemDebug(enable);
   return JS_NewBool(ctx, 1);
-}
-
-JSValue JsAppSetWindowsTheme(JSContext *ctx, JSValueConst, int argc,
-                             JSValueConst *argv) {
-  if (argc < 1) {
-    return JS_ThrowTypeError(ctx, "app.setWindowsTheme(theme) requires string ('system' | 'dark' | 'light')");
-  }
-  const char *str = JS_ToCString(ctx, argv[0]);
-  if (!str) {
-    return JS_ThrowTypeError(ctx, "app.setWindowsTheme(theme) expects string");
-  }
-  std::string themeStr = str;
-  JS_FreeCString(ctx, str);
-
-  std::transform(themeStr.begin(), themeStr.end(), themeStr.begin(), ::tolower);
-  if (themeStr != "dark" && themeStr != "light" && themeStr != "system") {
-    return JS_ThrowTypeError(ctx, "app.setWindowsTheme: theme must be 'system', 'dark', or 'light'");
-  }
-
-  WindowsTheme::SetMode(themeStr);
-  SettingsPanel::RefreshAllThemes();
-  const std::wstring themeMessageName =
-      L"Novadesk.ThemeChanged." + CommonSettings::GetInstallationScopeId();
-  const UINT themeChangedMessage =
-      RegisterWindowMessageW(themeMessageName.c_str());
-  if (themeChangedMessage)
-    PostMessageW(HWND_BROADCAST, themeChangedMessage, 0, 0);
-  return JS_NewBool(ctx, 1);
-}
-
-JSValue JsAppGetWindowsTheme(JSContext *ctx, JSValueConst, int, JSValueConst *) {
-  return JS_NewString(ctx, CommonSettings::GetWindowsTheme().c_str());
-}
-
-JSValue JsAppIsDarkMode(JSContext *ctx, JSValueConst, int, JSValueConst *) {
-  return JS_NewBool(ctx, WindowsTheme::IsUsingDarkMode() ? 1 : 0);
 }
 
 JSValue JsAddonLoad(JSContext *ctx, JSValueConst, int argc,
@@ -2414,12 +2363,6 @@ int InitAppExport(JSContext *ctx, JSModuleDef *m) {
                     JS_NewCFunction(ctx, JsAppReload, "reload", 0));
   JS_SetPropertyStr(ctx, app, "refresh",
                     JS_NewCFunction(ctx, JsAppRefresh, "refresh", 0));
-  JS_SetPropertyStr(ctx, app, "clearImageCache",
-                    JS_NewCFunction(ctx, JsAppClearImageCache,
-                                    "clearImageCache", 0));
-  JS_SetPropertyStr(ctx, app, "clearFontCache",
-                    JS_NewCFunction(ctx, JsAppClearFontCache,
-                                    "clearFontCache", 0));
   JS_SetPropertyStr(ctx, app, "exit",
                     JS_NewCFunction(ctx, JsAppExit, "exit", 0));
   JS_SetPropertyStr(ctx, app, "beginWindowBatch",
@@ -2467,15 +2410,6 @@ int InitAppExport(JSContext *ctx, JSModuleDef *m) {
   JS_SetPropertyStr(
       ctx, app, "enableDebugging",
       JS_NewCFunction(ctx, JsAppEnableDebugging, "enableDebugging", 1));
-  JS_SetPropertyStr(
-      ctx, app, "setWindowsTheme",
-      JS_NewCFunction(ctx, JsAppSetWindowsTheme, "setWindowsTheme", 1));
-  JS_SetPropertyStr(
-      ctx, app, "getWindowsTheme",
-      JS_NewCFunction(ctx, JsAppGetWindowsTheme, "getWindowsTheme", 0));
-  JS_SetPropertyStr(
-      ctx, app, "isDarkMode",
-      JS_NewCFunction(ctx, JsAppIsDarkMode, "isDarkMode", 0));
   JSValue storage = JS_NewObject(ctx);
   JS_SetPropertyStr(ctx, storage, "get",
                     JS_NewCFunction(ctx, JsAppStorageGet, "get", 2));
@@ -2591,9 +2525,7 @@ bool IsInternalEngineArg(const std::wstring &arg) {
          arg == L"--enable-debugging" || arg == L"--disable-debugging" ||
          arg == L"--enable-logging" || arg == L"--disable-logging" ||
          arg == L"--enable-save-log-to-file" ||
-         arg == L"--disable-save-log-to-file" ||
-         arg == L"--disable-widget-dragging" ||
-         arg == L"--enable-widget-dragging" || arg == L"--refresh" ||
+         arg == L"--disable-save-log-to-file" || arg == L"--refresh" ||
          arg == L"--refresh-all" || arg == L"--unload";
 }
 } // namespace

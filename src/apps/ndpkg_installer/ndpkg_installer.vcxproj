@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -97,45 +97,17 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="main.cpp" />
-    <ClCompile Include="..\..\common\WindowsTheme.cpp" />
-    <ClCompile Include="..\..\common\Dialog.cpp" />
-    <ClCompile Include="..\..\common\DpiUtil.cpp" />
-    <ClCompile Include="..\..\common\ControlTemplate.cpp" />
-    <ClCompile Include="..\..\common\FontUtil.cpp" />
-    <ClCompile Include="..\..\common\AppPaths.cpp" />
-    <ClCompile Include="..\..\common\NovadeskPaths.cpp" />
-    <ClCompile Include="..\..\common\CommonSettings.cpp" />
-    <ClCompile Include="..\..\common\Localization.cpp">
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-    </ClCompile>
-    <ClCompile Include="..\..\common\ZipUtils.cpp" />
-    <ClCompile Include="..\..\common\StringUtils.cpp" />
     <ClCompile Include="..\..\third_party\zlib\adler32.c" />
     <ClCompile Include="..\..\third_party\zlib\crc32.c" />
-    <ClCompile Include="..\..\third_party\zlib\deflate.c" />
     <ClCompile Include="..\..\third_party\zlib\inflate.c" />
     <ClCompile Include="..\..\third_party\zlib\inftrees.c" />
     <ClCompile Include="..\..\third_party\zlib\inffast.c" />
-    <ClCompile Include="..\..\third_party\zlib\trees.c" />
     <ClCompile Include="..\..\third_party\zlib\zutil.c" />
     <ClCompile Include="..\..\third_party\zlib\minizip\ioapi.c" />
     <ClCompile Include="..\..\third_party\zlib\minizip\mztools.c" />
     <ClCompile Include="..\..\third_party\zlib\minizip\unzip.c" />
-    <ClCompile Include="..\..\third_party\zlib\minizip\zip.c" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\..\common\WindowsTheme.h" />
-    <ClInclude Include="..\..\common\Dialog.h" />
-    <ClInclude Include="..\..\common\DpiUtil.h" />
-    <ClInclude Include="..\..\common\ControlTemplate.h" />
-    <ClInclude Include="..\..\common\StdAfx.h" />
-    <ClInclude Include="..\..\common\FontUtil.h" />
-    <ClInclude Include="..\..\common\AppPaths.h" />
-    <ClInclude Include="..\..\common\NovadeskPaths.h" />
-    <ClInclude Include="..\..\common\CommonSettings.h" />
-    <ClInclude Include="..\..\common\Localization.h" />
-    <ClInclude Include="..\..\common\ZipUtils.h" />
-    <ClInclude Include="..\..\common\StringUtils.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="targetver.h" />
   </ItemGroup>

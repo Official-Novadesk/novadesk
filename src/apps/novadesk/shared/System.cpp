@@ -1,4 +1,4 @@
-﻿/* Copyright (C) 2026 OfficialNovadesk
+/* Copyright (C) 2026 OfficialNovadesk
  *
  * This Source Code Form is subject to the terms of the GNU General Public
  * License; either version 2 of the License, or (at your option) any later
@@ -37,7 +37,6 @@
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <pdh.h>
-#include "../../common/WindowsTheme.h"
 
 #ifndef __IAudioMeterInformation_INTERFACE_DEFINED__
 #define __IAudioMeterInformation_INTERFACE_DEFINED__
@@ -1258,12 +1257,9 @@ std::string ShowMessageBox(const MessageBoxOptions &opts) {
     flags |= MB_OK;
   }
 
-  // Show the message box (themed with dark/light mode via CBT hook)
-  int result = 0;
-  {
-    WindowsTheme::DialogHookScope hookScope;
-    result = MessageBoxW(opts.parent, opts.message.c_str(), opts.title.c_str(), flags);
-  }
+  // Show the message box
+  int result =
+      MessageBoxW(opts.parent, opts.message.c_str(), opts.title.c_str(), flags);
 
   // Map result to string
   switch (result) {
@@ -1356,10 +1352,7 @@ OpenFileDialogResult ShowOpenFileDialog(const OpenFileDialogOptions &opts) {
                               filterSpecs.data());
     }
 
-    {
-      WindowsTheme::DialogHookScope hookScope;
-      hr = pFileOpen->Show(opts.parent);
-    }
+    hr = pFileOpen->Show(opts.parent);
     if (SUCCEEDED(hr)) {
       result.canceled = false;
       if (opts.multiSelections) {
@@ -1472,10 +1465,7 @@ SaveFileDialogResult ShowSaveFileDialog(const SaveFileDialogOptions &opts) {
                               filterSpecs.data());
     }
 
-    {
-      WindowsTheme::DialogHookScope hookScope;
-      hr = pFileSave->Show(opts.parent);
-    }
+    hr = pFileSave->Show(opts.parent);
     if (SUCCEEDED(hr)) {
       Microsoft::WRL::ComPtr<IShellItem> pItem;
       if (SUCCEEDED(pFileSave->GetResult(&pItem)) && pItem) {

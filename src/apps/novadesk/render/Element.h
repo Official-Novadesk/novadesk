@@ -42,13 +42,8 @@ enum ElementType {
   ELEMENT_ROTATOR,     ///< Rotating knob or dial element.
   ELEMENT_AREA_GRAPH,  ///< Area graph chart element.
   ELEMENT_LAYOUT_BOX,  ///< Flexbox container element.
-  ELEMENT_INPUT_BOX,    ///< Text input field element.
-  ELEMENT_COLOR_PICKER, ///< Color picker popup element.
-  ELEMENT_TOGGLE_SWITCH, ///< On/off switch element.
-  ELEMENT_CHECK_BOX,     ///< Check box element (tri-state).
-  ELEMENT_SLIDER,      ///< Draggable slider element.
-  ELEMENT_DROPDOWN,    ///< Drop-down selector with a separate popup window.
-  ELEMENT_COMBOBOX     ///< Editable text input combined with a drop-down options popup.
+  ELEMENT_INPUT_BOX,   ///< Text input field element.
+  ELEMENT_COLOR_PICKER ///< Color picker popup element.
 };
 
 /**
@@ -425,8 +420,6 @@ public:
   void SetShowScrollbarX(bool show) { m_ShowScrollbarX = show; }
   bool GetShowScrollbarY() const { return m_ShowScrollbarY; }
   void SetShowScrollbarY(bool show) { m_ShowScrollbarY = show; }
-  bool GetScrollbarOnLeft() const { return m_ScrollbarOnLeft; }
-  void SetScrollbarOnLeft(bool onLeft) { m_ScrollbarOnLeft = onLeft; }
   int GetScrollbarWidth() const { return m_ScrollbarWidth; }
   void SetScrollbarWidth(int w) { m_ScrollbarWidth = w > 0 ? w : 1; }
   int GetScrollbarHoverWidth() const {
@@ -751,7 +744,6 @@ protected:
   bool m_ShowScrollbarX = true;
   bool m_ShowScrollbarY = true;
   int m_ScrollbarWidth = 6;
-  bool m_ScrollbarOnLeft = false;
   int m_ScrollbarHoverWidth = -1;
   float m_ScrollbarRadius = 3.0f;
   float m_ScrollbarTrackRadius = -1.0f;
