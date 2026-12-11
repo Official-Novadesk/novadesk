@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
-#include <stdexcept>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -29,8 +28,6 @@
 #include "rescle.h"
 #include "../../../third_party/zlib/minizip/zip.h"
 #include "../../../third_party/json/json.hpp"
-#include "../../../common/AppPaths.h"
-#include "../../../common/NovadeskPaths.h"
 
 #pragma comment(lib, "version.lib")
 #pragma comment(lib, "shell32.lib")
@@ -153,7 +150,9 @@ std::ostream &LogSuccess() { return LogLine(LogColor::Success); }
 
 // Helper to get executable directory
 fs::path GetExeDir() {
-  return AppPaths::GetExeDir();
+  wchar_t path[MAX_PATH];
+  GetModuleFileNameW(NULL, path, MAX_PATH);
+  return fs::path(path).parent_path();
 }
 
 // Helper to execute a command and wait
@@ -240,17 +239,16 @@ bool IsDefaultAddonName(const std::string &addonName) {
 }
 
 std::string GetProductVersion() {
-  const fs::path szExePath = AppPaths::GetExePath();
-  if (szExePath.empty())
-    return "Unknown";
+  wchar_t szExePath[MAX_PATH];
+  GetModuleFileNameW(NULL, szExePath, MAX_PATH);
 
   DWORD dwHandle = 0;
-  DWORD dwSize = GetFileVersionInfoSizeW(szExePath.c_str(), &dwHandle);
+  DWORD dwSize = GetFileVersionInfoSizeW(szExePath, &dwHandle);
   if (dwSize == 0)
     return "Unknown";
 
   std::vector<BYTE> data(dwSize);
-  if (!GetFileVersionInfoW(szExePath.c_str(), dwHandle, dwSize, data.data()))
+  if (!GetFileVersionInfoW(szExePath, dwHandle, dwSize, data.data()))
     return "Unknown";
 
   struct LANGANDCODEPAGE {
@@ -335,12 +333,13 @@ bool IsRunningAsAdmin() {
 }
 
 bool RelaunchAsAdmin(const std::wstring &arguments) {
-  const fs::path exePath = AppPaths::GetExePath();
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
   SHELLEXECUTEINFOW sei = {};
   sei.cbSize = sizeof(sei);
   sei.fMask = SEE_MASK_NOCLOSEPROCESS;
   sei.lpVerb = L"runas";
-  sei.lpFile = exePath.c_str();
+  sei.lpFile = exePathBuf;
   sei.lpParameters = arguments.c_str();
   sei.nShow = SW_SHOWNORMAL;
   if (!ShellExecuteExW(&sei)) {
@@ -382,10 +381,9 @@ struct InstallerFileEntry {
 };
 
 bool InstallFromSelf() {
-  fs::path exePath = AppPaths::GetExePath();
-  if (exePath.empty()) {
-    return false;
-  }
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
+  fs::path exePath = exePathBuf;
 
   InstallerFooter footer{};
   uint64_t footerOffset = 0;
@@ -489,28 +487,35 @@ bool InstallFromSelf() {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (SUCCEEDED(hr)) {
     if (!options.startMenuFolder.empty()) {
-      const fs::path programsDir = NovadeskPaths::GetProgramsDir();
-      if (!programsDir.empty()) {
-        fs::path startMenuDir = programsDir / fs::path(options.startMenuFolder);
+      PWSTR programsPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr,
+                                         &programsPath))) {
+        fs::path startMenuDir =
+            fs::path(programsPath) / fs::path(options.startMenuFolder);
         fs::create_directories(startMenuDir);
         fs::path shortcutPath = startMenuDir / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(programsPath);
       }
     }
 
     if (options.createDesktopShortcut) {
-      const fs::path desktopDir = NovadeskPaths::GetDesktopDir();
-      if (!desktopDir.empty()) {
-        fs::path shortcutPath = desktopDir / (appName + ".lnk");
+      PWSTR desktopPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr,
+                                         &desktopPath))) {
+        fs::path shortcutPath = fs::path(desktopPath) / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(desktopPath);
       }
     }
 
     if (options.createStartupShortcut || options.runOnStartup) {
-      const fs::path startupDir = NovadeskPaths::GetStartupDir();
-      if (!startupDir.empty()) {
-        fs::path shortcutPath = startupDir / (appName + ".lnk");
+      PWSTR startupPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr,
+                                         &startupPath))) {
+        fs::path shortcutPath = fs::path(startupPath) / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(startupPath);
       }
     }
 
@@ -837,7 +842,14 @@ bool IsPortableNovadeskInstall(const fs::path &novadeskExePath) {
 }
 
 fs::path GetDocumentsAddonsPath() {
-  return NovadeskPaths::GetAddonsDir();
+  PWSTR docs = nullptr;
+  fs::path out;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) &&
+      docs) {
+    out = fs::path(docs) / "Novadesk" / "Addons";
+    CoTaskMemFree(docs);
+  }
+  return out;
 }
 
 fs::path ResolveAddonsSourcePath(const fs::path &novadeskExePath) {
@@ -1196,31 +1208,6 @@ bool InitWidget(const std::string &name) {
 
     if (fs::exists(templateDir)) {
       fs::copy(templateDir, baseDir, fs::copy_options::recursive);
-
-      // Keep generated widgets self-contained. In an installed copy nwm.exe
-      // lives in <install>\\nwm and the shared catalogs live in
-      // <install>\\locales. Walking ancestors also supports invoking a build
-      // output directly from the source tree.
-      fs::path localesDir;
-      for (fs::path candidate = exeDir; !candidate.empty();
-           candidate = candidate.parent_path()) {
-        const fs::path possibleLocales = candidate / "locales";
-        if (fs::exists(possibleLocales) && fs::is_directory(possibleLocales)) {
-          localesDir = possibleLocales;
-          break;
-        }
-
-        const fs::path parent = candidate.parent_path();
-        if (parent == candidate) {
-          break;
-        }
-      }
-
-      if (localesDir.empty()) {
-        throw std::runtime_error("Locales directory was not found near nwm.exe");
-      }
-
-      fs::copy(localesDir, baseDir / "locales", fs::copy_options::recursive);
 
       // Replace name in meta.json
       fs::path metaPath = baseDir / "meta.json";

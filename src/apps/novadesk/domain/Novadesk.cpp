@@ -24,18 +24,12 @@
 #include <commctrl.h>
 #include "Direct2DHelper.h"
 #include "FontManager.h"
-#include "../render/FontCache.h"
 #include "../render/FontDownloader.h"
-#include "../render/ImageCache.h"
 #include "../shared/Logging.h"
 #include "../shared/System.h"
 #include "../scripting/quickjs/engine/JSEngine.h"
 #include "../scripting/quickjs/modules/NovadeskModule.h"
 #include "../scripting/quickjs/modules/SystemModule.h"
-#include "../../common/WindowsTheme.h"
-#include "../../common/Localization.h"
-#include "../../common/CommonSettings.h"
-#include "SettingsPanel.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -68,9 +62,6 @@ HWND g_trayMessageWindow = nullptr;
 static HANDLE g_singleInstanceMutex = nullptr;
 static std::wstring g_singleInstanceMutexName;
 static HHOOK g_trayMouseHook = nullptr;
-static UINT g_languageChangedMessage = 0;
-static UINT g_themeChangedMessage = 0;
-static constexpr UINT kAsyncIpcLoadMessage = WM_APP + 0x47;
 
 static BOOL WINAPI NovadeskConsoleCtrlHandler(DWORD ctrlType) {
   switch (ctrlType) {
@@ -201,34 +192,16 @@ static bool SendIpcCommand(HWND hWnd, const std::wstring &command,
     resolved = PathUtils::NormalizePath(resolved);
   }
 
-  if (command == L"load") {
-    const ATOM atom = GlobalAddAtomW(resolved.c_str());
-    if (atom != 0 &&
-        PostMessageW(hWnd, kAsyncIpcLoadMessage, static_cast<WPARAM>(atom),
-                     0)) {
-      return true;
-    }
-    if (atom != 0) {
-      GlobalDeleteAtom(atom);
-    }
-    return false;
-  }
-
   const std::wstring payload = command + L"|" + resolved;
   COPYDATASTRUCT cds{};
   cds.cbData = static_cast<DWORD>((payload.size() + 1) * sizeof(wchar_t));
   cds.lpData = const_cast<wchar_t *>(payload.c_str());
-  DWORD_PTR result = 0;
-  return SendMessageTimeoutW(hWnd, WM_COPYDATA, 0,
-                             reinterpret_cast<LPARAM>(&cds),
-                             SMTO_ABORTIFHUNG, 2000, &result) != 0 &&
-         result != 0;
+  return SendMessage(hWnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds)) != 0;
 }
 
 static std::wstring BuildSingleInstanceMutexName() {
   std::wstring appTitle = PathUtils::GetProductName();
-  return L"Local\\NovadeskMutex_" + appTitle + L"." +
-         CommonSettings::GetInstallationScopeId();
+  return L"Global\\NovadeskMutex_" + appTitle;
 }
 
 bool RequestSingleInstanceLock() {
@@ -347,8 +320,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
   std::wstring appTitle = PathUtils::GetProductName();
   std::wstring mutexName = BuildSingleInstanceMutexName();
-  std::wstring className = L"NovadeskTrayClass_" + appTitle + L"." +
-                           CommonSettings::GetInstallationScopeId();
+  std::wstring className = L"NovadeskTrayClass_" + appTitle;
   bool requestSingleInstanceLock = false;
   bool forceNewInstance = false;
   {
@@ -378,21 +350,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
   bool lockAlreadyHeld = false;
   if (!forceNewInstance) {
-    if (requestSingleInstanceLock) {
-      // Manager command helpers must only attach to an existing Novadesk.
-      // If the app exits between the manager's readiness check and a command,
-      // allowing this helper to create the mutex turns it into a full
-      // long-running instance; RunProcessWait then freezes the manager.
-      HANDLE existingMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
-      if (existingMutex) {
+    HANDLE hExistingMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+    if (hExistingMutex) {
+      lockAlreadyHeld = true;
+      CloseHandle(hExistingMutex);
+    } else if (requestSingleInstanceLock && !RequestSingleInstanceLock()) {
+      HANDLE hRaceMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+      if (hRaceMutex) {
         lockAlreadyHeld = true;
-        CloseHandle(existingMutex);
-      } else {
-        return 0;
+        CloseHandle(hRaceMutex);
       }
-    } else {
-      // Normal launches own the lock for their full lifetime.
-      lockAlreadyHeld = !RequestSingleInstanceLock();
     }
   }
 
@@ -410,15 +377,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
       std::wstring unloadPath;
       bool refreshAll = false;
       bool restart = false;
-      bool clearImageCache = false;
-      bool clearFontCache = false;
       bool listScripts = false;
       std::wstring listScriptsFile;
       std::optional<bool> setHardwareAcceleration;
       std::optional<bool> setDebugging;
       std::optional<bool> setLogging;
       std::optional<bool> setSaveLogToFile;
-      std::optional<bool> setDisableWidgetDragging;
       for (int i = 1; i < argc; ++i) {
         if (!cmd.empty())
           cmd += L" ";
@@ -446,14 +410,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         }
         if (arg == L"--refresh-all") {
           refreshAll = true;
-          continue;
-        }
-        if (arg == L"--clear-image-cache") {
-          clearImageCache = true;
-          continue;
-        }
-        if (arg == L"--clear-font-cache") {
-          clearFontCache = true;
           continue;
         }
         if (arg == L"--restart") {
@@ -498,14 +454,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         }
         if (arg == L"--disable-save-log-to-file") {
           setSaveLogToFile = false;
-          continue;
-        }
-        if (arg == L"--disable-widget-dragging") {
-          setDisableWidgetDragging = true;
-          continue;
-        }
-        if (arg == L"--enable-widget-dragging") {
-          setDisableWidgetDragging = false;
           continue;
         }
         if (!arg.empty() && arg[0] != L'-') {
@@ -556,14 +504,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
           handledCommand =
               SendIpcCommand(hExisting, L"refresh-all", L"") || handledCommand;
         }
-        if (clearImageCache) {
-          handledCommand = SendIpcCommand(hExisting, L"clear-image-cache",
-                                          L"") || handledCommand;
-        }
-        if (clearFontCache) {
-          handledCommand = SendIpcCommand(hExisting, L"clear-font-cache",
-                                          L"") || handledCommand;
-        }
         if (restart) {
           handledCommand = SendIpcCommand(hExisting, L"restart", L"") ||
                            handledCommand;
@@ -607,29 +547,14 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                              L"") ||
               handledCommand;
         }
-        if (setDisableWidgetDragging.has_value()) {
-          handledCommand =
-              SendIpcCommand(hExisting,
-                             *setDisableWidgetDragging
-                                 ? L"set-disable-widget-dragging-on"
-                                 : L"set-disable-widget-dragging-off",
-                             L"") ||
-              handledCommand;
-        }
       }
     }
     if (argv) {
       LocalFree(argv);
     }
 
-    // Command-line invocations are IPC requests from Manage Novadesk (or
-    // another launcher), not a request to open a second desktop instance.
-    // Do not show a misleading modal dialog if such a request arrives while
-    // the first instance is finishing its startup; the caller can retry its
-    // command.  A plain second launch still receives the user-facing notice.
-    if (!handledCommand && !onlyInternalLockArg && argc <= 1) {
+    if (!handledCommand && !onlyInternalLockArg) {
       std::wstring message = appTitle + L" is already running.";
-      WindowsTheme::DialogHookScope hookScope;
       MessageBoxW(nullptr, message.c_str(), appTitle.c_str(),
                   MB_OK | MB_ICONINFORMATION);
     }
@@ -653,20 +578,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
   // Initialize Settings
   Settings::Initialize();
-  Localization::Initialize();
-  const std::wstring installationScope = CommonSettings::GetInstallationScopeId();
-  const std::wstring languageMessageName =
-      L"Novadesk.LanguageChanged." + installationScope;
-  const std::wstring themeMessageName =
-      L"Novadesk.ThemeChanged." + installationScope;
-  g_languageChangedMessage = RegisterWindowMessageW(languageMessageName.c_str());
-  g_themeChangedMessage = RegisterWindowMessageW(themeMessageName.c_str());
-  WindowsTheme::Initialize();
-
-  // Prepare the online-image and online-font disk caches before widgets
-  // start loading.
-  ImageCache::Startup();
-  FontCache::Startup();
 
   // Initialize global strings
   wcscpy_s(szTitle, MAX_LOADSTRING, appTitle.c_str());
@@ -683,36 +594,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     // Route custom JSEngine messages and timers
     JSEngine::OnMessage(message, wParam, lParam);
 
-    if (message == g_languageChangedMessage) {
-      Localization::Initialize();
-      SettingsPanel::RefreshAllLocalizedText();
-      return 0;
-    }
-    if (message == g_themeChangedMessage) {
-      WindowsTheme::Refresh();
-      SettingsPanel::RefreshAllThemes();
-      return 0;
-    }
-
     switch (message) {
-    case kAsyncIpcLoadMessage: {
-      const ATOM atom = static_cast<ATOM>(wParam);
-      wchar_t path[MAX_PATH]{};
-      const UINT pathLength = atom ? GlobalGetAtomNameW(atom, path, MAX_PATH)
-                                   : 0;
-      if (atom) {
-        GlobalDeleteAtom(atom);
-      }
-      if (pathLength == 0) {
-        return FALSE;
-      }
-      JSEngine::AddScript(path);
-      return TRUE;
-    }
-    case WM_SETTINGCHANGE:
-      WindowsTheme::Refresh();
-      SettingsPanel::RefreshAllThemes();
-      break;
     case WM_TIMER:
       JSEngine::OnTimer(wParam);
       break;
@@ -769,10 +651,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
         JSEngine::RefreshScript(path);
       } else if (command == L"refresh-all") {
         JSEngine::Reload();
-      } else if (command == L"clear-image-cache") {
-        ImageCache::Clear();
-      } else if (command == L"clear-font-cache") {
-        FontCache::Clear();
       } else if (command == L"restart") {
         // Relaunch only after this process exits, otherwise single-instance
         // routing would deliver the new invocation back to this process.
@@ -818,27 +696,15 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
       } else if (command == L"set-save-log-to-file-on") {
         Settings::SetGlobalBool("saveLogToFile", true);
         Settings::ApplyGlobalSettings();
-        Settings::Flush();
       } else if (command == L"set-save-log-to-file-off") {
         Settings::SetGlobalBool("saveLogToFile", false);
         Settings::ApplyGlobalSettings();
-        Settings::Flush();
-      } else if (command == L"set-disable-widget-dragging-on") {
-        Settings::SetGlobalBool("disableWidgetDragging", true);
-        Settings::Flush();
-      } else if (command == L"set-disable-widget-dragging-off") {
-        Settings::SetGlobalBool("disableWidgetDragging", false);
-        Settings::Flush();
       }
       return TRUE;
     }
     case WM_DESTROY:
       // Font workers post to this window.  Join them before its handle
-      // becomes invalid during destruction.  The caches must shut down
-      // first: workers may be parked on an in-flight download condition
-      // variable, and only Cache::Shutdown() wakes them.
-      ImageCache::Shutdown();
-      FontCache::Shutdown();
+      // becomes invalid during destruction.
       FontDownloader::Shutdown();
       JSEngine::SetMessageWindow(nullptr);
       if (g_trayMouseHook) {
@@ -890,9 +756,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
   std::optional<bool> setDebugging;
   std::optional<bool> setLogging;
   std::optional<bool> setSaveLogToFile;
-  std::optional<bool> setDisableWidgetDragging;
-  bool clearImageCache = false;
-  bool clearFontCache = false;
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   if (argv) {
@@ -908,14 +771,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
           continue;
         }
         if (arg == L"--refresh-all") {
-          continue;
-        }
-        if (arg == L"--clear-image-cache") {
-          clearImageCache = true;
-          continue;
-        }
-        if (arg == L"--clear-font-cache") {
-          clearFontCache = true;
           continue;
         }
         if (arg == L"--load") {
@@ -956,14 +811,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
           setSaveLogToFile = false;
           continue;
         }
-        if (arg == L"--disable-widget-dragging") {
-          setDisableWidgetDragging = true;
-          continue;
-        }
-        if (arg == L"--enable-widget-dragging") {
-          setDisableWidgetDragging = false;
-          continue;
-        }
         if (!arg.empty() && arg[0] == L'-')
           continue;
         if (scriptPaths.empty()) {
@@ -973,12 +820,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     }
     LocalFree(argv);
   }
-
-  // Clear the image/font disk caches before any widget can reload from them.
-  if (clearImageCache)
-    ImageCache::Clear();
-  if (clearFontCache)
-    FontCache::Clear();
 
   bool appliedCliSettings = false;
   if (setHardwareAcceleration.has_value()) {
@@ -998,14 +839,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     Settings::SetGlobalBool("saveLogToFile", *setSaveLogToFile);
     appliedCliSettings = true;
   }
-  if (setDisableWidgetDragging.has_value()) {
-    Settings::SetGlobalBool("disableWidgetDragging",
-                            *setDisableWidgetDragging);
-    appliedCliSettings = true;
-  }
   if (appliedCliSettings) {
     Settings::ApplyGlobalSettings();
-    Settings::Flush();
   }
   if (!scriptPaths.empty()) {
     std::wstring joined;
@@ -1023,25 +858,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                  L"Script execution failed. See QuickJS exception logs above.");
   }
 
-  MSG msg{};
+  MSG msg;
 
   // Main message loop:
-  BOOL messageResult = 0;
-  while ((messageResult = GetMessage(&msg, nullptr, 0, 0)) > 0) {
+  while (GetMessage(&msg, nullptr, 0, 0)) {
     TranslateMessage(&msg);
     DispatchMessage(&msg);
   }
-
-  // Some exit paths (app.exit(), --restart) quit the message loop without
-  // destroying the message window, so its WM_DESTROY never ran.  Join the
-  // font workers here as a safety net: a still-joinable std::thread in the
-  // namespace-scope vector would call std::terminate during static
-  // destruction at process exit.  All three calls are idempotent, and the
-  // cache Shutdowns must precede the join to wake workers parked on an
-  // in-flight download condition variable.
-  ImageCache::Shutdown();
-  FontCache::Shutdown();
-  FontDownloader::Shutdown();
 
   // Cleanup
   std::vector<Widget *> widgetsCopy;
@@ -1255,9 +1078,8 @@ static void ShowTrayMenuInternal(int trayId, const std::vector<MenuItem> *menu,
   HMENU hMenu = CreatePopupMenu();
   MenuUtils::BuildMenu(hMenu, useMenu);
   SetForegroundWindow(state->hWnd);
-  WindowsTheme::PrepareMenu(state->hWnd);
-  MenuUtils::TrackPopup(hMenu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y,
-                        state->hWnd);
+  TrackPopupMenu(hMenu, TPM_BOTTOMALIGN | TPM_LEFTALIGN, pt.x, pt.y, 0,
+                 state->hWnd, nullptr);
   DestroyMenu(hMenu);
 }
 

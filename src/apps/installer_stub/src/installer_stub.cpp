@@ -5,29 +5,28 @@
  * version. If a copy of the GPL was not distributed with this file, You can
  * obtain one at <https://www.gnu.org/licenses/gpl-2.0.html>. */
 
-// StdAfx.h pulls in windows.h, commctrl.h, uxtheme.h, dwmapi.h, shlobj.h etc.
-#include "StdAfx.h"
-#include "WindowsTheme.h"
-#include "DpiUtil.h"
-#include "FontUtil.h"
-#include "AppPaths.h"
-#include "NovadeskPaths.h"
+#include <windows.h>
 #include <winreg.h>
+#include <commctrl.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 #include <objbase.h>
 #include <wrl/client.h>
+#include <string>
 #include <thread>
 #include <atomic>
 #include <mutex>
 #include <condition_variable>
+#include <vector>
 #include <filesystem>
 #include <fstream>
+#include <cstdint>
+#include <cstring>
 #include <tlhelp32.h>
 #include "../../../third_party/json/json.hpp"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "advapi32.lib")
-#pragma comment(lib, "shell32.lib")
 
 namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
@@ -115,14 +114,13 @@ bool IsRunningAsAdmin() {
 }
 
 bool RelaunchAsAdmin(const std::wstring &arguments) {
-  const fs::path exePath = AppPaths::GetExePath();
-  if (exePath.empty())
-    return false;
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
   SHELLEXECUTEINFOW sei = {};
   sei.cbSize = sizeof(sei);
   sei.fMask = SEE_MASK_NOCLOSEPROCESS;
   sei.lpVerb = L"runas";
-  sei.lpFile = exePath.c_str();
+  sei.lpFile = exePathBuf;
   sei.lpParameters = arguments.c_str();
   sei.nShow = SW_SHOWNORMAL;
   if (!ShellExecuteExW(&sei)) {
@@ -246,8 +244,6 @@ std::wstring g_appNameUi = L"Installer";
 std::wstring g_launchExe;
 std::wstring g_launchDir;
 bool g_launchAfterInstall = false;
-std::wstring g_pendingSelfDeleteExe;
-std::wstring g_pendingSelfDeleteDir;
 
 // ============================================================================
 // UI Helper Functions
@@ -286,7 +282,9 @@ void RefreshUi() {
 // ============================================================================
 
 std::wstring LoadAppNameFromManifest() {
-  const fs::path exePath = AppPaths::GetExePath();
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
+  fs::path exePath = exePathBuf;
 
   InstallerFooter footer{};
   uint64_t footerOffset = 0;
@@ -325,7 +323,9 @@ bool InstallFromSelf(bool skipInstalledCheck) {
   // Extract embedded payload and manifest from self, then perform installation.
   // NOTE: This function requires admin privileges to write to system
   // directories.
-  const fs::path exePath = AppPaths::GetExePath();
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
+  fs::path exePath = exePathBuf;
 
   InstallerFooter footer{};
   uint64_t footerOffset = 0;
@@ -460,28 +460,35 @@ bool InstallFromSelf(bool skipInstalledCheck) {
   if (SUCCEEDED(hr)) {
     UpdateStatus(L"Creating shortcuts...");
     if (!startMenuFolder.empty()) {
-      const fs::path programsDir = NovadeskPaths::GetProgramsDir();
-      if (!programsDir.empty()) {
-        fs::path startMenuDir = programsDir / fs::path(startMenuFolder);
+      PWSTR programsPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr,
+                                         &programsPath))) {
+        fs::path startMenuDir =
+            fs::path(programsPath) / fs::path(startMenuFolder);
         fs::create_directories(startMenuDir);
         fs::path shortcutPath = startMenuDir / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(programsPath);
       }
     }
 
     if (createDesktopShortcut) {
-      const fs::path desktopDir = NovadeskPaths::GetDesktopDir();
-      if (!desktopDir.empty()) {
-        fs::path shortcutPath = desktopDir / (appName + ".lnk");
+      PWSTR desktopPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr,
+                                         &desktopPath))) {
+        fs::path shortcutPath = fs::path(desktopPath) / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(desktopPath);
       }
     }
 
     if (createStartupShortcut || runOnStartup) {
-      const fs::path startupDir = NovadeskPaths::GetStartupDir();
-      if (!startupDir.empty()) {
-        fs::path shortcutPath = startupDir / (appName + ".lnk");
+      PWSTR startupPath = nullptr;
+      if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr,
+                                         &startupPath))) {
+        fs::path shortcutPath = fs::path(startupPath) / (appName + ".lnk");
         CreateShortcut(appExeW, shortcutPath.wstring(), workingDirW, appNameW);
+        CoTaskMemFree(startupPath);
       }
     }
 
@@ -562,7 +569,9 @@ bool UninstallSelf() {
     return true;
   }
 
-  const fs::path exePath = AppPaths::GetExePath();
+  wchar_t exePathBuf[MAX_PATH];
+  GetModuleFileNameW(NULL, exePathBuf, MAX_PATH);
+  fs::path exePath = exePathBuf;
 
   fs::path installDirPath = exePath.parent_path();
 
@@ -684,21 +693,27 @@ bool UninstallSelf() {
   UpdateStatus(L"Removing shortcuts...");
   std::wstring appNameW = ToWString(appName);
 
-  const fs::path programsDir = NovadeskPaths::GetProgramsDir();
-  if (!programsDir.empty()) {
-    fs::path startMenuDir = programsDir / ToWString(startMenuFolder);
+  PWSTR programsPath = nullptr;
+  if (SUCCEEDED(
+          SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &programsPath))) {
+    fs::path startMenuDir = fs::path(programsPath) / ToWString(startMenuFolder);
     fs::remove_all(startMenuDir);
+    CoTaskMemFree(programsPath);
   }
 
-  const fs::path desktopDir = NovadeskPaths::GetDesktopDir();
-  if (!desktopDir.empty()) {
-    fs::remove(desktopDir / (appNameW + L".lnk"));
+  PWSTR desktopPath = nullptr;
+  if (SUCCEEDED(
+          SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &desktopPath))) {
+    fs::remove(fs::path(desktopPath) / (appNameW + L".lnk"));
+    CoTaskMemFree(desktopPath);
   }
 
   if (createStartupShortcut || runOnStartup) {
-    const fs::path startupDir = NovadeskPaths::GetStartupDir();
-    if (!startupDir.empty()) {
-      fs::remove(startupDir / (appNameW + L".lnk"));
+    PWSTR startupPath = nullptr;
+    if (SUCCEEDED(
+            SHGetKnownFolderPath(FOLDERID_Startup, 0, nullptr, &startupPath))) {
+      fs::remove(fs::path(startupPath) / (appNameW + L".lnk"));
+      CoTaskMemFree(startupPath);
     }
   }
 
@@ -755,10 +770,19 @@ bool UninstallSelf() {
     }
   }
 
-  // Defer self-delete until wWinMain exits so Uninstall.exe is no longer locked
+  // Self-delete only if we are running from Uninstall.exe (not setup.exe)
   if (_wcsicmp(exePath.filename().c_str(), L"Uninstall.exe") == 0) {
-    g_pendingSelfDeleteExe = exePath.wstring();
-    g_pendingSelfDeleteDir = installDirPath.wstring();
+    std::wstring deleteCmd = L"/C ping 127.0.0.1 -n 3 > nul & del /f /q \"" +
+                             exePath.wstring() + L"\" & rmdir /s /q \"" +
+                             installDirPath.wstring() + L"\"";
+    SHELLEXECUTEINFOW sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NO_CONSOLE;
+    sei.lpVerb = L"open";
+    sei.lpFile = L"cmd.exe";
+    sei.lpParameters = deleteCmd.c_str();
+    sei.nShow = SW_HIDE;
+    ShellExecuteExW(&sei);
   }
 
   HKEY hUninstall = nullptr;
@@ -778,64 +802,20 @@ bool UninstallSelf() {
 // Window Message Handler & Main Entry Point
 // ============================================================================
 
-// Apply dark/light theme to the window: DWM titlebar + per-control theming.
-// ApplyToControlTree does NOT install the WindowsTheme parent subclass, so
-// WndProc keeps ownership of WM_CTLCOLORSTATIC and WM_ERASEBKGND.
-static void ApplyInstallerTheme(HWND hwnd) {
-  WindowsTheme::ApplyToControlTree(hwnd, g_progress);
-}
-
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   switch (msg) {
-  case WM_ERASEBKGND: {
-    if (WindowsTheme::IsUsingDarkMode()) {
-      RECT rc{}; GetClientRect(hwnd, &rc);
-      FillRect(reinterpret_cast<HDC>(wParam), &rc,
-               WindowsTheme::GetDarkBackgroundBrush());
-      return 1;
-    }
-    break;
-  }
   case WM_CTLCOLORSTATIC: {
     HDC hdc = reinterpret_cast<HDC>(wParam);
-    SetBkMode(hdc, TRANSPARENT);
-    if (WindowsTheme::IsUsingDarkMode()) {
-      SetTextColor(hdc, WindowsTheme::GetTextColor());
-      SetBkColor(hdc, WindowsTheme::GetDarkBackgroundColor());
-      return reinterpret_cast<LRESULT>(WindowsTheme::GetDarkBackgroundBrush());
-    }
     SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
     SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
+    SetBkMode(hdc, TRANSPARENT);
     return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
   }
-  case WM_SETTINGCHANGE:
-    WindowsTheme::Refresh();
-    ApplyInstallerTheme(hwnd);
-    RedrawWindow(hwnd, nullptr, nullptr,
-                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    return 0;
-  case WM_DPICHANGED: {
-    const UINT dpi = LOWORD(wParam);
-    const RECT *r  = reinterpret_cast<const RECT *>(lParam);
-    SetWindowPos(hwnd, nullptr, r->left, r->top,
-                 r->right - r->left, r->bottom - r->top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
-    // Recreate fonts at the new DPI using the system UI font.
-    if (g_textFont)  { DeleteObject(g_textFont);  g_textFont  = nullptr; }
-    if (g_titleFont) { DeleteObject(g_titleFont); g_titleFont = nullptr; }
-    g_textFont  = FontUtil::CreateSystemFont(dpi);
-    g_titleFont = FontUtil::CreateSystemFont(dpi, FW_SEMIBOLD, 140);
-    // Reposition and resize all controls.
-    auto S = [dpi](int v){ return DpiUtil::Scale(v, dpi); };
-    if (g_title)         { SendMessageW(g_title,            WM_SETFONT, (WPARAM)g_titleFont, TRUE); SetWindowPos(g_title,            nullptr, S(24),  S(20),  S(460), S(28), SWP_NOZORDER); }
-    if (g_status)        { SendMessageW(g_status,           WM_SETFONT, (WPARAM)g_textFont,  TRUE); SetWindowPos(g_status,           nullptr, S(24),  S(60),  S(460), S(20), SWP_NOZORDER); }
-    if (g_progress)      {                                                                           SetWindowPos(g_progress,         nullptr, S(24),  S(92),  S(460), S(22), SWP_NOZORDER); }
-    if (g_repairButton)  { SendMessageW(g_repairButton,     WM_SETFONT, (WPARAM)g_textFont,  TRUE); SetWindowPos(g_repairButton,     nullptr, S(24),  S(130), S(100), S(28), SWP_NOZORDER); }
-    if (g_uninstallButton){SendMessageW(g_uninstallButton,  WM_SETFONT, (WPARAM)g_textFont,  TRUE); SetWindowPos(g_uninstallButton,  nullptr, S(134), S(130), S(100), S(28), SWP_NOZORDER); }
-    if (g_closeButton)   { SendMessageW(g_closeButton,      WM_SETFONT, (WPARAM)g_textFont,  TRUE); SetWindowPos(g_closeButton,      nullptr, S(384), S(130), S(100), S(28), SWP_NOZORDER); }
-    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-    ApplyInstallerTheme(hwnd);
-    return 0;
+  case WM_CTLCOLORBTN: {
+    HDC hdc = reinterpret_cast<HDC>(wParam);
+    SetBkColor(hdc, GetSysColor(COLOR_WINDOW));
+    SetBkMode(hdc, TRANSPARENT);
+    return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
   }
   case WM_TIMER:
     RefreshUi();
@@ -935,14 +915,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
   INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_PROGRESS_CLASS};
   InitCommonControlsEx(&icc);
 
-  WindowsTheme::Initialize();
-
   const wchar_t *className = L"NovadeskInstallerWindow";
   WNDCLASSEXW wc = {};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = WndProc;
   wc.hInstance = hInstance;
-  wc.hbrBackground = (HBRUSH)GetStockObject(NULL_BRUSH);
+  wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
   wc.lpszClassName = className;
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
   wc.hIcon = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(101), IMAGE_ICON, 32,
@@ -951,13 +929,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
                                  16, 16, LR_DEFAULTCOLOR);
   RegisterClassExW(&wc);
 
-  // Scale the window size to the primary monitor DPI.
-  const UINT primaryDpi = GetDpiForSystem();
-  const int width  = MulDiv(520, (int)primaryDpi, 96);
-  const int height = MulDiv(220, (int)primaryDpi, 96);
-  RECT workArea{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-  const int x = workArea.left + ((workArea.right  - workArea.left) - width)  / 2;
-  const int y = workArea.top  + ((workArea.bottom - workArea.top)  - height) / 2;
+  int width = 520;
+  int height = 220;
+  int screenW = GetSystemMetrics(SM_CXSCREEN);
+  int screenH = GetSystemMetrics(SM_CYSCREEN);
+  int x = (screenW - width) / 2;
+  int y = (screenH - height) / 2;
 
   std::wstring windowTitle =
       g_appNameUi + (g_uninstall.load() ? L" Uninstaller" : L" Installer");
@@ -985,48 +962,46 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
   std::wstring headerText = g_uninstall.load()
                                 ? (L"Uninstalling " + g_appNameUi)
                                 : (L"Installing " + g_appNameUi);
-
-  // Build fonts from the system UI font at the window's actual DPI.
-  {
-    const UINT dpi = GetDpiForWindow(g_hwnd);
-    g_textFont  = FontUtil::CreateSystemFont(dpi);
-    g_titleFont = FontUtil::CreateSystemFont(dpi, FW_SEMIBOLD, 140);
-  }
-
-  // Create all controls at DPI-scaled positions.
-  const UINT cdpi = GetDpiForWindow(g_hwnd);
-  auto S = [cdpi](int v){ return DpiUtil::Scale(v, cdpi); };
-
   g_title = CreateWindowW(L"STATIC", headerText.c_str(), WS_CHILD | WS_VISIBLE,
-                          S(24), S(20), S(460), S(28), g_hwnd, nullptr, hInstance, nullptr);
+                          24, 20, 460, 28, g_hwnd, nullptr, hInstance, nullptr);
+  g_titleFont =
+      CreateFontW(-20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+  g_textFont =
+      CreateFontW(-14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                  DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
   SendMessageW(g_title, WM_SETFONT, (WPARAM)g_titleFont, TRUE);
 
-  g_status = CreateWindowW(L"STATIC", L"Preparing...", WS_CHILD | WS_VISIBLE,
-                           S(24), S(60), S(460), S(20), g_hwnd, nullptr, hInstance, nullptr);
+  g_status =
+      CreateWindowW(L"STATIC", L"Preparing...", WS_CHILD | WS_VISIBLE, 24, 60,
+                    460, 20, g_hwnd, nullptr, hInstance, nullptr);
   SendMessageW(g_status, WM_SETFONT, (WPARAM)g_textFont, TRUE);
 
-  g_progress = CreateWindowW(PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE,
-                             S(24), S(92), S(460), S(22), g_hwnd, nullptr, hInstance, nullptr);
+  g_progress =
+      CreateWindowW(PROGRESS_CLASSW, nullptr, WS_CHILD | WS_VISIBLE, 24, 92,
+                    460, 22, g_hwnd, nullptr, hInstance, nullptr);
   SendMessageW(g_progress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
 
-  g_repairButton = CreateWindowW(L"BUTTON", L"Repair", WS_CHILD | WS_VISIBLE,
-                                 S(24), S(130), S(100), S(28), g_hwnd, (HMENU)1001, hInstance, nullptr);
-  g_uninstallButton = CreateWindowW(L"BUTTON", L"Uninstall", WS_CHILD | WS_VISIBLE,
-                                    S(134), S(130), S(100), S(28), g_hwnd, (HMENU)1002, hInstance, nullptr);
-  g_closeButton = CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE,
-                                S(384), S(130), S(100), S(28), g_hwnd, (HMENU)1003, hInstance, nullptr);
-  SendMessageW(g_repairButton,   WM_SETFONT, (WPARAM)g_textFont, TRUE);
-  SendMessageW(g_uninstallButton,WM_SETFONT, (WPARAM)g_textFont, TRUE);
-  SendMessageW(g_closeButton,    WM_SETFONT, (WPARAM)g_textFont, TRUE);
-  ShowWindow(g_repairButton,    SW_HIDE);
+  g_repairButton =
+      CreateWindowW(L"BUTTON", L"Repair", WS_CHILD | WS_VISIBLE, 24, 130, 100,
+                    28, g_hwnd, (HMENU)1001, hInstance, nullptr);
+  g_uninstallButton =
+      CreateWindowW(L"BUTTON", L"Uninstall", WS_CHILD | WS_VISIBLE, 134, 130,
+                    100, 28, g_hwnd, (HMENU)1002, hInstance, nullptr);
+  g_closeButton =
+      CreateWindowW(L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE, 384, 130, 100,
+                    28, g_hwnd, (HMENU)1003, hInstance, nullptr);
+  SendMessageW(g_repairButton, WM_SETFONT, (WPARAM)g_textFont, TRUE);
+  SendMessageW(g_uninstallButton, WM_SETFONT, (WPARAM)g_textFont, TRUE);
+  SendMessageW(g_closeButton, WM_SETFONT, (WPARAM)g_textFont, TRUE);
+  ShowWindow(g_repairButton, SW_HIDE);
   ShowWindow(g_uninstallButton, SW_HIDE);
-  ShowWindow(g_closeButton,     SW_HIDE);
+  ShowWindow(g_closeButton, SW_HIDE);
 
   ShowWindow(g_hwnd, SW_SHOW);
   UpdateWindow(g_hwnd);
-  // Apply dark/light theme — uses ApplyToControl per child so WndProc
-  // retains ownership of WM_CTLCOLORSTATIC and WM_ERASEBKGND.
-  ApplyInstallerTheme(g_hwnd);
   SetCloseEnabled(g_hwnd, false);
 
   std::thread worker([&]() {
@@ -1093,29 +1068,5 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     DeleteObject(g_titleFont);
   if (g_textFont)
     DeleteObject(g_textFont);
-
-  if (!g_pendingSelfDeleteExe.empty()) {
-    wchar_t tempDir[MAX_PATH];
-    DWORD tempLen = GetTempPathW(MAX_PATH, tempDir);
-    std::wstring workingDir = (tempLen > 0 && tempLen < MAX_PATH) ? tempDir : L"C:\\";
-
-    std::wstring deleteCmd =
-        L"/C for /L %i in (1,1,10) do ("
-        L"del /f /q \"" + g_pendingSelfDeleteExe + L"\" >nul 2>&1 & "
-        L"if not exist \"" + g_pendingSelfDeleteExe + L"\" ("
-        L"rmdir /s /q \"" + g_pendingSelfDeleteDir + L"\" >nul 2>&1 & exit /b 0"
-        L") & ping 127.0.0.1 -n 2 >nul)";
-
-    SHELLEXECUTEINFOW sei = {};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NO_CONSOLE;
-    sei.lpVerb = L"open";
-    sei.lpFile = L"cmd.exe";
-    sei.lpParameters = deleteCmd.c_str();
-    sei.lpDirectory = workingDir.c_str();
-    sei.nShow = SW_HIDE;
-    ShellExecuteExW(&sei);
-  }
-
   return 0;
 }

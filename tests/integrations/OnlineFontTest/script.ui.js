@@ -36,8 +36,7 @@ ui.addText({
   text: "Online Font Test",
   fontSize: 16,
   fontColor: "#ffffff",
-  fontWeight: 700,
-  show:false
+  fontWeight: 700
 });
 
 // Test 1 – Text element with Orbitron URL in fontPath

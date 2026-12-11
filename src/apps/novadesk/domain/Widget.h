@@ -20,7 +20,6 @@
 #include <d2d1_1.h>
 #include <wrl/client.h>
 #include "DesktopManager.h"
-#include "WidgetSettings.h"
 #include "../render/Element.h"
 #include "../render/TextElement.h"
 #include "../render/ImageElement.h"
@@ -37,11 +36,6 @@
 #include "../render/FlexLayoutEngine.h"
 #include "../render/InputBoxElement.h"
 #include "../render/ColorPickerElement.h"
-#include "../render/ToggleSwitchElement.h"
-#include "../render/CheckBoxElement.h"
-#include "../render/SliderElement.h"
-#include "../render/DropDownElement.h"
-#include "../render/ComboBoxElement.h"
 
 #pragma comment(lib, "comctl32.lib")
 
@@ -52,8 +46,6 @@ class WidgetLayoutHelper;
 class ScrollbarRenderer;
 class WidgetDropTarget;
 class ColorPickerPopup;
-class OptionListPopup;
-class IOptionListHost;
 
 namespace PropertyParser {
 struct ImageOptions;
@@ -69,40 +61,9 @@ struct ShapeOptions;
 struct AreaGraphOptions;
 struct InputBoxOptions;
 struct ColorPickerOptions;
-struct ToggleSwitchOptions;
-struct CheckBoxOptions;
-struct SliderOptions;
-struct DropDownOptions;
-struct ComboBoxOptions;
 } // namespace PropertyParser
 
 #include "MenuItem.h"
-
-class Widget;
-
-/**
- * @brief Receives element input for widgets whose elements have no JavaScript
- *        callback bound (callback id -1). Used by the built-in settings panel;
- *        widgets without a sink are unaffected.
- */
-class IWidgetInputSink {
-public:
-  virtual ~IWidgetInputSink() = default;
-  /// @brief Called on left-button release over an element without callbacks.
-  virtual void OnElementMouseUp(Widget *widget, Element *element, int x,
-                                int y) = 0;
-  /// @brief Called when a focused input box commits its text (Enter/blur).
-  virtual void OnInputCommitted(Widget *widget, InputBoxElement *inputBox) = 0;
-  /// @brief Called when a color picker popup changes a swatch color.
-  virtual void OnColorCommitted(Widget *widget,
-                                ColorPickerElement *colorPicker) = 0;
-  /// @brief Called before a dropdown popup is opened.
-  virtual void OnBeforeOpenDropDown(Widget *widget,
-                                    DropDownElement *dropDown) {}
-  /// @brief Called when mouse enters or leaves an element without JS callbacks.
-  virtual void OnElementHoverChanged(Widget *widget, Element *element,
-                                     bool isHovered) {}
-};
 
 /**
  * @brief Specifies which edge of a widget is being targeted for resizing.
@@ -430,13 +391,10 @@ public:
   static std::atomic<bool> s_IsMenuActive;
   /// @brief Tracks the number of open color picker popups.
   static std::atomic<int> s_ActiveColorPickerCount;
-  /// @brief Tracks the number of open drop-down popups.
-  static std::atomic<int> s_ActiveDropDownCount;
-  /// @return True if any menu, color picker or drop-down is currently active.
+  /// @return True if any menu or color picker is currently active.
   static bool IsMenuActive() {
     return s_IsMenuActive.load(std::memory_order_relaxed) ||
-           s_ActiveColorPickerCount.load(std::memory_order_relaxed) > 0 ||
-           s_ActiveDropDownCount.load(std::memory_order_relaxed) > 0;
+           s_ActiveColorPickerCount.load(std::memory_order_relaxed) > 0;
   }
   static void SetMenuActive(bool active) {
     s_IsMenuActive.store(active, std::memory_order_relaxed);
@@ -451,32 +409,9 @@ public:
     } while (prev > 0 && !s_ActiveColorPickerCount.compare_exchange_weak(
                              prev, prev - 1, std::memory_order_relaxed));
   }
-  static void IncrementDropDownCount() {
-    s_ActiveDropDownCount.fetch_add(1, std::memory_order_relaxed);
-  }
-  static void DecrementDropDownCount() {
-    int prev;
-    do {
-      prev = s_ActiveDropDownCount.load(std::memory_order_relaxed);
-    } while (prev > 0 && !s_ActiveDropDownCount.compare_exchange_weak(
-                             prev, prev - 1, std::memory_order_relaxed));
-  }
 
   /// @return Read-only access to the widget configuration.
   const WidgetOptions &GetOptions() const { return m_Options; }
-  /// @return The user-facing settings catalog (schema + current values).
-  WidgetSettingsCatalog &GetSettings() { return m_Settings; }
-  /// @return The user-facing settings catalog (read-only).
-  const WidgetSettingsCatalog &GetSettings() const { return m_Settings; }
-  /// @brief Replaces the declared settings schema, dropping stored values
-  ///        for settings that are no longer declared.
-  void SetSettingsSchema(std::vector<WidgetSetting> schema);
-  /// @brief Replaces the entire settings catalog (new API).
-  void SetSettingsCatalog(WidgetSettingsCatalog catalog);
-  /// @brief Installs a sink receiving element input that has no JS callback.
-  void SetInputSink(IWidgetInputSink *sink) { m_InputSink = sink; }
-  /// @return The installed input sink, or nullptr.
-  IWidgetInputSink *GetInputSink() const { return m_InputSink; }
   /// @return Unique instance ID for this widget.
   uint64_t GetInstanceId() const { return m_InstanceId; }
   /// @return The underlying Win32 window handle.
@@ -514,32 +449,6 @@ public:
   void AddInputBox(const PropertyParser::InputBoxOptions &options);
   /// @brief Adds a color picker popup element to the widget.
   void AddColorPicker(const PropertyParser::ColorPickerOptions &options);
-  /// @brief Adds an on/off toggle switch element to the widget.
-  void AddToggleSwitch(const PropertyParser::ToggleSwitchOptions &options);
-  /// @brief Flips a toggle switch's state, starts its knob animation and
-  ///        notifies scripts or the settings sink.
-  void ToggleToggleSwitch(ToggleSwitchElement *element);
-  /// @brief Adds a check box element to the widget.
-  void AddCheckBox(const PropertyParser::CheckBoxOptions &options);
-  /// @brief Cycles a check box's tri-state, starts its mark animation and
-  ///        notifies scripts or the settings sink.
-  void ToggleCheckBox(CheckBoxElement *element);
-  /// @brief Adds a slider element to the widget.
-  void AddSlider(const PropertyParser::SliderOptions &options);
-  /// @brief Fires a slider's onInput (isFinal=false) or onChange (isFinal=true)
-  ///        callback, falling back to the settings sink when no callback is
-  ///        registered.
-  void NotifySliderChange(SliderElement *element, bool isFinal);
-  /// @brief Adds a drop-down element to the widget.
-  void AddDropDown(const PropertyParser::DropDownOptions &options);
-  /// @brief Fires a drop-down's onChange callback with the selected option's
-  ///        value, falling back to the settings sink when no callback is
-  ///        registered.
-  void NotifyDropDownChange(DropDownElement *element);
-  /// @brief Adds a combo box element to the widget.
-  void AddComboBox(const PropertyParser::ComboBoxOptions &options);
-  /// @brief Fires a combo box's onChange callback with the selected value.
-  void NotifyComboBoxChange(ComboBoxElement *element);
 
   /// @brief Applies property changes to a specific element by ID.
   void SetElementProperties(const std::wstring &id, JSContext *ctx,
@@ -595,44 +504,6 @@ public:
   bool IsColorPickerEyedropperActive() const;
   /// @brief Activates the eyedropper tool for color picking.
   void OpenColorPickerEyedropper(ColorPickerElement *colorPicker = nullptr);
-
-  /// @brief Opens the option list popup for the specified host.
-  void OpenOptionList(IOptionListHost *host);
-  /// @brief Closes the currently open option list popup.
-  void CloseOptionList();
-  /// @brief Refreshes the currently open option list popup if open for host (or any if null).
-  void RefreshOptionList(IOptionListHost *host = nullptr);
-  /// @return True if an option list is open (optionally for a specific element).
-  bool IsOptionListOpen(const Element *element = nullptr) const;
-
-  /// @brief Opens the drop-down popup for the specified element.
-  void OpenDropDown(DropDownElement *dropDown);
-  /// @brief Closes the currently open drop-down popup.
-  void CloseDropDown();
-  /// @brief Refreshes the open drop-down popup options.
-  void RefreshDropDown(DropDownElement *dropDown = nullptr) { RefreshOptionList(dropDown); }
-  /// @return True if a drop-down is open (optionally for a specific element).
-  bool IsDropDownOpen(const DropDownElement *dropDown = nullptr) const;
-  /// @brief Scrolls an open menu so this row is visible, cursor untouched.
-  void SyncDropDownScrollTop(const DropDownElement *dropDown, int index);
-  /// @brief Opens the combo box popup for the specified element.
-  void OpenComboBox(ComboBoxElement *comboBox);
-  /// @brief Closes the currently open combo box popup.
-  void CloseComboBox();
-  /// @brief Refreshes the open combo box popup options.
-  void RefreshComboBox(ComboBoxElement *comboBox = nullptr) { RefreshOptionList(comboBox); }
-  /// @return True if a combo box is open (optionally for a specific element).
-  bool IsComboBoxOpen(const ComboBoxElement *comboBox = nullptr) const;
-  /// @brief Called by DropDownPopup after a commit so the next WM_LBUTTONUP
-  ///        delivered to the widget window does not re-open a popup.
-  void SetSuppressNextDropDownOpen(bool value) {
-    m_SuppressNextDropDownOpen = value;
-  }
-  /// @brief Called by DropDownPopup on mouse-leave to clear the stale cached
-  ///        cursor element so WM_SETCURSOR stops showing the hand cursor.
-  void ClearCursorElement() {
-    m_CursorElement = nullptr;
-  }
 
   /// @brief Begins a batch update (suppresses redraws until EndUpdate).
   void BeginUpdate();
@@ -760,10 +631,6 @@ private:
                                         Element *&outActionElement,
                                         Element *&outMouseActionElement,
                                         Element *&outToolTipElement);
-  /// @return The topmost visible element under a widget-relative point, or
-  ///         nullptr. Used where a decision must not depend on the hover
-  ///         cache, which only WM_MOUSEMOVE keeps current.
-  DropDownElement *TopDropDownAt(int x, int y);
 
   /// @brief Tests if an element is in the tracked elements set.
   bool IsTrackedElement(Element *el) const;
@@ -781,9 +648,6 @@ private:
   std::wstring m_Id;           ///< Unique widget identifier.
   std::wstring m_Name;         ///< Display name.
   WidgetOptions m_Options;     ///< Configuration options.
-  WidgetSettingsCatalog m_Settings; ///< Declared user settings + values.
-  IWidgetInputSink *m_InputSink =
-      nullptr; ///< Optional non-JS input handler (settings panel).
   HWND m_hWnd = nullptr;       ///< Win32 window handle.
   Tooltip m_Tooltip;           ///< Tooltip manager.
   ZPOSITION m_WindowZPosition; ///< Current z-order position.
@@ -859,13 +723,6 @@ private:
   bool m_IsElementDragging = false;
   Element *m_DragElement = nullptr;
 
-  // Slider interaction state (raw pointers; validated via IsTrackedElement).
-  SliderElement *m_SliderDragElement = nullptr;
-  SliderElement *m_FocusedSlider = nullptr;
-
-  // Drop-down interaction state (raw pointer; validated via IsTrackedElement).
-  DropDownElement *m_FocusedDropDown = nullptr;
-
   // Scrollbar Dragging & Hover State
   enum class ScrollbarHitPart {
     None,
@@ -920,12 +777,6 @@ private:
   POINT m_ResizeStartCursor = {0, 0};
   WidgetRect4 m_ResizeStartWindow = {0, 0, 0, 0};
   static WidgetResizeEdge GetResizeEdgeAt(int x, int y, int w, int h);
-
-  // Set when a dropdown popup is open at the moment of WM_LBUTTONDOWN so
-  // that the WM_LBUTTONUP the popup delivers back to the widget (after the
-  // popup closes) does not immediately open a new popup on whichever dropdown
-  // element happens to sit at that screen position.
-  bool m_SuppressNextDropDownOpen = false;
   static LPCWSTR GetCursorForResizeEdge(WidgetResizeEdge edge);
 
   CursorManager m_CursorManager;
@@ -940,7 +791,6 @@ private:
   // Input box focus state
   InputBoxElement *m_FocusedInputBox = nullptr;
   std::unique_ptr<ColorPickerPopup> m_ColorPickerPopup;
-  std::unique_ptr<OptionListPopup> m_OptionListPopup;
   Microsoft::WRL::ComPtr<WidgetDropTarget> m_DropTarget;
   bool m_OleInitialized = false;
 
@@ -960,7 +810,6 @@ private:
   int m_RenderBitmapW = 0;
   int m_RenderBitmapH = 0;
 
-private:
   static const UINT_PTR TIMER_TOPMOST = 2;
   static const UINT_PTR TIMER_TOOLTIP = 3;
   static const UINT_PTR TIMER_CTRL_OVERRIDE = 4;

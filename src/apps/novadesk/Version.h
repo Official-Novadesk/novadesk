@@ -8,4 +8,4 @@
 #pragma once
 
 /// Application version string in "major.minor.patch.build" format.
-#define NOVADESK_VERSION "0.9.14.0"
+#define NOVADESK_VERSION "0.9.13.0"
