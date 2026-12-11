@@ -224,7 +224,7 @@ static const UINT_PTR kAutoUpdateTimerId = 2;
 static const UINT_PTR kStartupSyncTimerId = 3;
 static const UINT_PTR kProcessMonitorTimerId = 4;
 static const UINT kProcessMonitorIntervalMs = 500;
-static const UINT kStartupSyncDelayMs = 120;
+static const UINT kStartupSyncDelayMs = 3000;
 static const UINT kAutoUpdateIntervalMs = 60 * 1000; // 1 minute
 static const int kMaxLogRows = 2000;
 static const wchar_t *kCurrentVersion = L"0.9.14.0";
@@ -253,6 +253,23 @@ static void EnsureNovadeskLogFileExists();
 static void UpdateLogFileButtonsEnabled();
 static void ApplyLocalizedText();
 static void RecreateManagerTabsForLayoutDirection(int activeTab);
+
+static bool IsNovadeskReadyForIpc() {
+  const std::wstring className =
+      L"NovadeskTrayClass_Novadesk." +
+      CommonSettings::GetInstallationScopeId();
+  HWND window = FindWindowW(className.c_str(), nullptr);
+  if (!window) {
+    return false;
+  }
+
+  // The hidden tray window is created before Novadesk finishes startup.  A
+  // successful synchronous WM_NULL confirms it is now pumping messages and
+  // can safely receive the manager's WM_COPYDATA commands.
+  DWORD_PTR result = 0;
+  return SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 100,
+                             &result) != 0;
+}
 static void PopulateWindowsThemeCombo();
 static UINT g_languageChangedMessage = 0;
 static UINT g_themeChangedMessage = 0;
@@ -1535,7 +1552,7 @@ static void StartNovadesk() {
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
   }
   PROCESS_INFORMATION pi{};
-  std::wstring cmdLine = L"\"" + exe + L"\" " + EnsureSingleInstanceArg(L"");
+  std::wstring cmdLine = L"\"" + exe + L"\"";
 
   if (CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr, TRUE,
                      CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
@@ -1772,7 +1789,13 @@ static bool RunProcessWait(const std::wstring &exePath,
             Win32ErrorToString(err));
     return false;
   }
-  WaitForSingleObject(pi.hProcess, INFINITE);
+  const DWORD waitResult = WaitForSingleObject(pi.hProcess, 5000);
+  if (waitResult != WAIT_OBJECT_0) {
+    LogLine(L"[Manage] Command helper timed out; leaving it detached.");
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return false;
+  }
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
   return true;
@@ -2871,8 +2894,6 @@ public:
       if (g_buttonFont) {
         SendMessageW(g_list, WM_SETFONT, (WPARAM)g_buttonFont, TRUE);
       }
-      RefreshListView();
-      UpdateButtonState();
     }
 
     virtual INT_PTR HandleMessage(UINT uMsg, WPARAM wParam, LPARAM lParam) override {
@@ -4082,6 +4103,11 @@ public:
       } else if (wParam == kAutoUpdateTimerId && g_manageAutoCheckForUpdates) {
         CheckForUpdates(true);
       } else if (wParam == kStartupSyncTimerId) {
+        if (!IsNovadeskReadyForIpc()) {
+          SetTimer(m_Window, kStartupSyncTimerId, kStartupSyncDelayMs,
+                   nullptr);
+          return 0;
+        }
         KillTimer(m_Window, kStartupSyncTimerId);
         ApplySavedLoadedScripts();
         RefreshListView();
@@ -4395,7 +4421,7 @@ int APIENTRY WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE, _In_ LPSTR,
   SetProcessDefaultLayout(Localization::IsRtl() ? LAYOUT_RTL : 0);
 
   const std::wstring installationScope = CommonSettings::GetInstallationScopeId();
-  g_manageMutexName = L"Global\\NovadeskManageWindowSingleton." + installationScope;
+  g_manageMutexName = L"Local\\NovadeskManageWindowSingleton." + installationScope;
   g_manageWindowScopeProperty = L"Novadesk.Manage.InstallationScope." + installationScope;
   const std::wstring closeMessageName = std::wstring(kManageCloseMessageName) + L"." + installationScope;
   const std::wstring languageMessageName = L"Novadesk.LanguageChanged." + installationScope;

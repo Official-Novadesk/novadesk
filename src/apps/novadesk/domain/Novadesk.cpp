@@ -70,6 +70,7 @@ static std::wstring g_singleInstanceMutexName;
 static HHOOK g_trayMouseHook = nullptr;
 static UINT g_languageChangedMessage = 0;
 static UINT g_themeChangedMessage = 0;
+static constexpr UINT kAsyncIpcLoadMessage = WM_APP + 0x47;
 
 static BOOL WINAPI NovadeskConsoleCtrlHandler(DWORD ctrlType) {
   switch (ctrlType) {
@@ -200,16 +201,33 @@ static bool SendIpcCommand(HWND hWnd, const std::wstring &command,
     resolved = PathUtils::NormalizePath(resolved);
   }
 
+  if (command == L"load") {
+    const ATOM atom = GlobalAddAtomW(resolved.c_str());
+    if (atom != 0 &&
+        PostMessageW(hWnd, kAsyncIpcLoadMessage, static_cast<WPARAM>(atom),
+                     0)) {
+      return true;
+    }
+    if (atom != 0) {
+      GlobalDeleteAtom(atom);
+    }
+    return false;
+  }
+
   const std::wstring payload = command + L"|" + resolved;
   COPYDATASTRUCT cds{};
   cds.cbData = static_cast<DWORD>((payload.size() + 1) * sizeof(wchar_t));
   cds.lpData = const_cast<wchar_t *>(payload.c_str());
-  return SendMessage(hWnd, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds)) != 0;
+  DWORD_PTR result = 0;
+  return SendMessageTimeoutW(hWnd, WM_COPYDATA, 0,
+                             reinterpret_cast<LPARAM>(&cds),
+                             SMTO_ABORTIFHUNG, 2000, &result) != 0 &&
+         result != 0;
 }
 
 static std::wstring BuildSingleInstanceMutexName() {
   std::wstring appTitle = PathUtils::GetProductName();
-  return L"Global\\NovadeskMutex_" + appTitle + L"." +
+  return L"Local\\NovadeskMutex_" + appTitle + L"." +
          CommonSettings::GetInstallationScopeId();
 }
 
@@ -360,16 +378,21 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
   bool lockAlreadyHeld = false;
   if (!forceNewInstance) {
-    HANDLE hExistingMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
-    if (hExistingMutex) {
-      lockAlreadyHeld = true;
-      CloseHandle(hExistingMutex);
-    } else if (requestSingleInstanceLock && !RequestSingleInstanceLock()) {
-      HANDLE hRaceMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
-      if (hRaceMutex) {
+    if (requestSingleInstanceLock) {
+      // Manager command helpers must only attach to an existing Novadesk.
+      // If the app exits between the manager's readiness check and a command,
+      // allowing this helper to create the mutex turns it into a full
+      // long-running instance; RunProcessWait then freezes the manager.
+      HANDLE existingMutex = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+      if (existingMutex) {
         lockAlreadyHeld = true;
-        CloseHandle(hRaceMutex);
+        CloseHandle(existingMutex);
+      } else {
+        return 0;
       }
+    } else {
+      // Normal launches own the lock for their full lifetime.
+      lockAlreadyHeld = !RequestSingleInstanceLock();
     }
   }
 
@@ -599,7 +622,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
       LocalFree(argv);
     }
 
-    if (!handledCommand && !onlyInternalLockArg) {
+    // Command-line invocations are IPC requests from Manage Novadesk (or
+    // another launcher), not a request to open a second desktop instance.
+    // Do not show a misleading modal dialog if such a request arrives while
+    // the first instance is finishing its startup; the caller can retry its
+    // command.  A plain second launch still receives the user-facing notice.
+    if (!handledCommand && !onlyInternalLockArg && argc <= 1) {
       std::wstring message = appTitle + L" is already running.";
       WindowsTheme::DialogHookScope hookScope;
       MessageBoxW(nullptr, message.c_str(), appTitle.c_str(),
@@ -667,6 +695,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
     }
 
     switch (message) {
+    case kAsyncIpcLoadMessage: {
+      const ATOM atom = static_cast<ATOM>(wParam);
+      wchar_t path[MAX_PATH]{};
+      const UINT pathLength = atom ? GlobalGetAtomNameW(atom, path, MAX_PATH)
+                                   : 0;
+      if (atom) {
+        GlobalDeleteAtom(atom);
+      }
+      if (pathLength == 0) {
+        return FALSE;
+      }
+      JSEngine::AddScript(path);
+      return TRUE;
+    }
     case WM_SETTINGCHANGE:
       WindowsTheme::Refresh();
       SettingsPanel::RefreshAllThemes();
@@ -981,10 +1023,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                  L"Script execution failed. See QuickJS exception logs above.");
   }
 
-  MSG msg;
+  MSG msg{};
 
   // Main message loop:
-  while (GetMessage(&msg, nullptr, 0, 0)) {
+  BOOL messageResult = 0;
+  while ((messageResult = GetMessage(&msg, nullptr, 0, 0)) > 0) {
     TranslateMessage(&msg);
     DispatchMessage(&msg);
   }
