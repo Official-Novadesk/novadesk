@@ -29,29 +29,64 @@
 #include <vector>
 
 #include "..\..\third_party\json\json.hpp"
-#include "unzip.h"
 #include "resource.h"
+#include "../../common/AppPaths.h"
+#include "../../common/CommonSettings.h"
+#include "../../common/DpiUtil.h"
+#include "../../common/FontUtil.h"
+#include "../../common/NovadeskPaths.h"
+#include "../../common/Localization.h"
+#include "../../common/WindowsTheme.h"
+#include "../../common/ZipUtils.h"
+#include "../../common/StringUtils.h"
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "version.lib")
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 namespace {
 
+const std::wstring &Tr(const char *key, const wchar_t *fallback) {
+  return Localization::TextOr(key, fallback);
+}
+
 // ============================================================================
 // Constants & Enums
 // ============================================================================
 
 constexpr wchar_t kWindowClassName[] = L"NovadeskNdpkgInstaller";
-constexpr wchar_t kWindowTitle[] = L"ndpkg Installer";
+constexpr wchar_t kWindowTitle[] = L"NDPKG Installer";
 constexpr wchar_t kManageWindowClassName[] = L"NovadeskManagerWindow";
 constexpr wchar_t kManageCloseMessageName[] = L"Novadesk.Manage.RequestClose";
+UINT g_languageChangedMessage = 0;
+UINT g_themeChangedMessage = 0;
+std::wstring g_manageWindowScopeProperty;
 constexpr char kNdpkgMagic[] = "NDPKG1";
 constexpr COLORREF kWindowBgColor = RGB(240, 240, 240);
+
+HWND FindManageWindowForCurrentInstallation() {
+  struct Search {
+    const wchar_t *property;
+    HWND window = nullptr;
+  } search{g_manageWindowScopeProperty.c_str()};
+  EnumWindows(
+      [](HWND window, LPARAM value) -> BOOL {
+        auto *search = reinterpret_cast<Search *>(value);
+        if (GetPropW(window, search->property)) {
+          search->window = window;
+          return FALSE;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.window;
+}
 
 enum ControlId : int {
   IDC_WIDGET_TITLE = 1003,
@@ -103,6 +138,8 @@ struct AddonRow {
 struct AppState {
   HWND hwnd = nullptr;
   HWND hTitle = nullptr;
+  HWND hGroupDetails = nullptr;
+  HWND hGroupVisuals = nullptr;
   HWND hNameLabel = nullptr;
   HWND hName = nullptr;
   HWND hVersionLabel = nullptr;
@@ -122,7 +159,9 @@ struct AppState {
   HFONT hStatusFont = nullptr;
   HBITMAP hPreviewBitmap = nullptr;
   ULONG_PTR gdiplusToken = 0;
+  UINT dpi = USER_DEFAULT_SCREEN_DPI;
 
+  bool isDarkMode = false;
   bool packageLoaded = false;
   bool installing = false;
   fs::path selectedPackagePath;
@@ -135,14 +174,7 @@ struct AppState {
 };
 
 std::wstring Utf8ToWide(const std::string &input) {
-  if (input.empty())
-    return {};
-  int size = MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, nullptr, 0);
-  if (size <= 0)
-    return L"";
-  std::wstring out(static_cast<size_t>(size - 1), L'\0');
-  MultiByteToWideChar(CP_UTF8, 0, input.c_str(), -1, out.data(), size);
-  return out;
+  return Utils::ToWString(input);
 }
 
 std::wstring ToWide(const fs::path &p) { return p.wstring(); }
@@ -228,9 +260,7 @@ std::wstring FormatVersionQuad(uint64_t version) {
 }
 
 fs::path FindNovadeskExecutable() {
-  wchar_t exePath[MAX_PATH]{};
-  GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-  const fs::path exeDir = fs::path(exePath).parent_path();
+  const fs::path exeDir = AppPaths::GetExeDir();
 
   const fs::path adjacent = exeDir / "Novadesk.exe";
   if (fs::exists(adjacent))
@@ -277,48 +307,48 @@ WidgetInstallStatus GetWidgetInstallStatus(const fs::path &widgetsTarget,
   }
 }
 
-const wchar_t *WidgetInstallStatusText(WidgetInstallStatus status) {
+const std::wstring &WidgetInstallStatusText(WidgetInstallStatus status) {
   switch (status) {
   case WidgetInstallStatus::NewInstall:
-    return L"New widget";
+    return Tr("ndpkg.status.newWidget", L"New widget");
   case WidgetInstallStatus::UpdateAvailable:
-    return L"Update available";
+    return Tr("ndpkg.status.updateAvailable", L"Update available");
   case WidgetInstallStatus::SameVersion:
-    return L"Already installed";
+    return Tr("ndpkg.status.alreadyInstalled", L"Already installed");
   case WidgetInstallStatus::NewerVersionInstalled:
-    return L"Newer version installed";
+    return Tr("ndpkg.status.newerInstalled", L"Newer version installed");
   case WidgetInstallStatus::ExistingInstallation:
-    return L"Existing installation detected";
+    return Tr("ndpkg.status.existingInstallation", L"Existing installation detected");
   }
-  return L"Existing installation detected";
+  return Tr("ndpkg.status.existingInstallation", L"Existing installation detected");
 }
 
-const wchar_t *WidgetInstallButtonText(WidgetInstallStatus status) {
+const std::wstring &WidgetInstallButtonText(WidgetInstallStatus status) {
   switch (status) {
   case WidgetInstallStatus::NewInstall:
-    return L"Install";
+    return Tr("button.install", L"Install");
   case WidgetInstallStatus::UpdateAvailable:
-    return L"Update";
+    return Tr("ndpkg.action.update", L"Update");
   case WidgetInstallStatus::SameVersion:
-    return L"Reinstall";
+    return Tr("ndpkg.action.reinstall", L"Reinstall");
   case WidgetInstallStatus::NewerVersionInstalled:
-    return L"Downgrade";
+    return Tr("ndpkg.action.downgrade", L"Downgrade");
   case WidgetInstallStatus::ExistingInstallation:
-    return L"Replace";
+    return Tr("ndpkg.action.replace", L"Replace");
   }
-  return L"Install";
+  return Tr("button.install", L"Install");
 }
 
-const wchar_t *AddonStatusText(AddonInstallStatus status) {
+const std::wstring &AddonStatusText(AddonInstallStatus status) {
   switch (status) {
   case AddonInstallStatus::Add:
-    return L"Add";
+    return Tr("ndpkg.action.add", L"Add");
   case AddonInstallStatus::Replace:
-    return L"Replace";
+    return Tr("ndpkg.action.replace", L"Replace");
   case AddonInstallStatus::NewerVersionFound:
-    return L"Newer Version Found";
+    return Tr("ndpkg.status.newerVersionFound", L"Newer Version Found");
   }
-  return L"Add";
+  return Tr("ndpkg.action.add", L"Add");
 }
 
 bool EnsureDirectory(const fs::path &path, std::wstring &errorOut) {
@@ -393,95 +423,14 @@ bool CopyPayloadToTempZip(const fs::path &ndpkgPath, const fs::path &zipOutPath,
   return true;
 }
 
+// Thin wrapper over the shared ZipUtils implementation so ndpkg payload
+// extraction uses the same zip-slip-protected code path as the rest of the
+// app ecosystem.
 bool ExtractZip(const fs::path &zipPath, const fs::path &outputDir,
                 std::wstring &errorOut) {
-  unzFile uf = unzOpen64(zipPath.string().c_str());
-  if (!uf) {
-    errorOut = L"Failed to open ZIP payload.";
-    return false;
-  }
-
-  auto closeUnz = [&]() { unzClose(uf); };
-
-  int rc = unzGoToFirstFile(uf);
-  if (rc == UNZ_END_OF_LIST_OF_FILE) {
-    closeUnz();
-    return true;
-  }
-  if (rc != UNZ_OK) {
-    closeUnz();
-    errorOut = L"Failed to read ZIP entries.";
-    return false;
-  }
-
-  do {
-    unz_file_info64 fileInfo{};
-    char rawName[1024]{};
-    rc = unzGetCurrentFileInfo64(uf, &fileInfo, rawName, sizeof(rawName),
-                                 nullptr, 0, nullptr, 0);
-    if (rc != UNZ_OK) {
-      closeUnz();
-      errorOut = L"Failed to read ZIP file info.";
-      return false;
-    }
-
-    std::string entryName(rawName);
-    std::replace(entryName.begin(), entryName.end(), '\\', '/');
-    fs::path targetPath = outputDir / fs::path(entryName);
-
-    const bool isDir = !entryName.empty() && entryName.back() == '/';
-    if (isDir) {
-      std::error_code ec;
-      fs::create_directories(targetPath, ec);
-    } else {
-      std::error_code ec;
-      fs::create_directories(targetPath.parent_path(), ec);
-
-      rc = unzOpenCurrentFile(uf);
-      if (rc != UNZ_OK) {
-        closeUnz();
-        errorOut = L"Failed to open ZIP entry.";
-        return false;
-      }
-
-      std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
-      if (!out) {
-        unzCloseCurrentFile(uf);
-        closeUnz();
-        errorOut = L"Failed to create extracted file.";
-        return false;
-      }
-
-      std::vector<char> buffer(64 * 1024);
-      while (true) {
-        const int bytes = unzReadCurrentFile(
-            uf, buffer.data(), static_cast<unsigned int>(buffer.size()));
-        if (bytes < 0) {
-          unzCloseCurrentFile(uf);
-          closeUnz();
-          errorOut = L"Failed while extracting ZIP entry.";
-          return false;
-        }
-        if (bytes == 0)
-          break;
-        out.write(buffer.data(), bytes);
-        if (!out) {
-          unzCloseCurrentFile(uf);
-          closeUnz();
-          errorOut = L"Failed while writing extracted file.";
-          return false;
-        }
-      }
-
-      unzCloseCurrentFile(uf);
-    }
-
-    rc = unzGoToNextFile(uf);
-  } while (rc == UNZ_OK);
-
-  closeUnz();
-  if (rc != UNZ_END_OF_LIST_OF_FILE) {
-    errorOut = L"Failed while iterating ZIP entries.";
+  std::string error;
+  if (!novadesk::shared::ExtractFromZip(zipPath, outputDir, {}, error)) {
+    errorOut = Utf8ToWide(error);
     return false;
   }
   return true;
@@ -606,7 +555,8 @@ HBITMAP LoadScaledPreviewBitmap(const fs::path &imagePath, HWND hPreview) {
 
   Gdiplus::Bitmap canvas(targetW, targetH, PixelFormat32bppARGB);
   Gdiplus::Graphics g(&canvas);
-  g.Clear(Gdiplus::Color(255, 240, 240, 240));
+  const bool dark = WindowsTheme::IsUsingDarkMode();
+  g.Clear(dark ? Gdiplus::Color(255, 32, 32, 32) : Gdiplus::Color(255, 240, 240, 240));
   g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
   g.DrawImage(&source, Gdiplus::Rect(drawX, drawY, drawW, drawH));
 
@@ -615,17 +565,6 @@ HBITMAP LoadScaledPreviewBitmap(const fs::path &imagePath, HWND hPreview) {
     return nullptr;
   }
   return hBmp;
-}
-
-std::wstring GetDocumentsPathSuffix(const wchar_t *subdir) {
-  PWSTR docs = nullptr;
-  std::wstring result;
-  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)) &&
-      docs) {
-    result = std::wstring(docs) + L"\\Novadesk\\" + subdir;
-    CoTaskMemFree(docs);
-  }
-  return result;
 }
 
 bool CopyDirectoryRecursive(
@@ -691,12 +630,12 @@ bool ResolveInstallTargets(fs::path &widgetsOut, fs::path &addonsOut) {
     return true;
   }
 
-  const std::wstring docsWidgets = GetDocumentsPathSuffix(L"Widgets");
-  const std::wstring docsAddons = GetDocumentsPathSuffix(L"Addons");
+  const fs::path docsWidgets = NovadeskPaths::GetWidgetsDir();
+  const fs::path docsAddons = NovadeskPaths::GetAddonsDir();
   if (docsWidgets.empty() || docsAddons.empty())
     return false;
-  widgetsOut = fs::path(docsWidgets);
-  addonsOut = fs::path(docsAddons);
+  widgetsOut = docsWidgets;
+  addonsOut = docsAddons;
   return true;
 }
 
@@ -803,9 +742,9 @@ void PopulateAddonsListView(AppState *state) {
     item.pszText = name.empty() ? const_cast<LPWSTR>(L"") : name.data();
     const int itemIndex = ListView_InsertItem(state->hAddons, &item);
     if (itemIndex >= 0) {
-      const wchar_t *statusText = AddonStatusText(row.status);
+      const std::wstring &statusText = AddonStatusText(row.status);
       ListView_SetItemText(state->hAddons, itemIndex, 1,
-                           const_cast<LPWSTR>(statusText));
+                           const_cast<LPWSTR>(statusText.c_str()));
       ListView_SetCheckState(state->hAddons, itemIndex,
                              row.checked ? TRUE : FALSE);
     }
@@ -847,11 +786,13 @@ bool RequestManageQuit() {
   constexpr int kInitialWaitIters = 24;  // ~1.2s
   constexpr int kFallbackWaitIters = 36; // ~1.8s
 
-  HWND manageWindow = FindWindowW(kManageWindowClassName, nullptr);
+  HWND manageWindow = FindManageWindowForCurrentInstallation();
   if (!manageWindow)
     return true;
 
-  const UINT closeMessage = RegisterWindowMessageW(kManageCloseMessageName);
+  const std::wstring closeMessageName =
+      std::wstring(kManageCloseMessageName) + L"." + CommonSettings::GetInstallationScopeId();
+  const UINT closeMessage = RegisterWindowMessageW(closeMessageName.c_str());
   if (closeMessage == 0)
     return false;
 
@@ -860,21 +801,19 @@ bool RequestManageQuit() {
                       &result);
 
   for (int i = 0; i < kInitialWaitIters; ++i) {
-    if (!FindWindowW(kManageWindowClassName, nullptr)) {
+    if (!FindManageWindowForCurrentInstallation()) {
       return true;
     }
     Sleep(kPollIntervalMs);
   }
-  if (!FindWindowW(kManageWindowClassName, nullptr)) {
+  if (!FindManageWindowForCurrentInstallation()) {
     return true;
   }
 
   // Fallback for elevation mismatch (non-admin installer vs admin
   // Manage/Novadesk): invoke manage_novadesk with elevation so it can request
   // close at same integrity level.
-  wchar_t exePath[MAX_PATH]{};
-  GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-  fs::path exeDir = fs::path(exePath).parent_path();
+  fs::path exeDir = AppPaths::GetExeDir();
   fs::path manageExe = exeDir / "manage_novadesk.exe";
   if (!fs::exists(manageExe)) {
     fs::path parentCandidate = exeDir.parent_path() / "manage_novadesk.exe";
@@ -902,18 +841,16 @@ bool RequestManageQuit() {
   }
 
   for (int i = 0; i < kFallbackWaitIters; ++i) {
-    if (!FindWindowW(kManageWindowClassName, nullptr)) {
+    if (!FindManageWindowForCurrentInstallation()) {
       return true;
     }
     Sleep(kPollIntervalMs);
   }
-  return !FindWindowW(kManageWindowClassName, nullptr);
+  return !FindManageWindowForCurrentInstallation();
 }
 
 bool StartManageWindow() {
-  wchar_t exePath[MAX_PATH]{};
-  GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-  fs::path exeDir = fs::path(exePath).parent_path();
+  fs::path exeDir = AppPaths::GetExeDir();
   fs::path manageExe = exeDir / "manage_novadesk.exe";
 
   if (!fs::exists(manageExe)) {
@@ -951,10 +888,10 @@ void ResetUiFromState(AppState *state) {
   SetEditText(state->hAuthor, L"");
   SetEditText(state->hWidgetStatus, L"");
   state->addonRows.clear();
-  if (state->hAddons) {
-    ListView_DeleteAllItems(state->hAddons);
-  }
-  SetWindowTextW(state->hTitle, L"Select a package to view details");
+
+
+
+  SetWindowTextW(state->hTitle, Tr("ndpkg.selectPackage", L"Select a package to view details").c_str());
   EnableWindow(state->hInstall, FALSE);
 
   if (state->hPreviewBitmap) {
@@ -987,7 +924,7 @@ void UpdateUiWithPackage(AppState *state) {
   }
   SetEditText(state->hWidgetStatus, status);
   SetWindowTextW(state->hInstall,
-                 WidgetInstallButtonText(state->widgetInstallStatus));
+                 WidgetInstallButtonText(state->widgetInstallStatus).c_str());
 
   BuildAddonRows(state);
   PopulateAddonsListView(state);
@@ -1007,6 +944,39 @@ void UpdateUiWithPackage(AppState *state) {
   }
 
   EnableWindow(state->hInstall, TRUE);
+}
+
+void RefreshLocalizedUi(AppState *state) {
+  if (!state || !state->hwnd) return;
+
+  SetWindowTextW(state->hwnd, Tr("ndpkg.title", L"NDPKG Installer").c_str());
+  SetWindowTextW(state->hGroupDetails, Tr("ndpkg.widgetDetails", L"Widget Details").c_str());
+  SetWindowTextW(state->hGroupVisuals, Tr("ndpkg.widgetVisuals", L"Widget Visuals").c_str());
+  SetWindowTextW(state->hNameLabel, Tr("ndpkg.name", L"Name").c_str());
+  SetWindowTextW(state->hVersionLabel, Tr("ndpkg.version", L"Version").c_str());
+  SetWindowTextW(state->hAuthorLabel, Tr("ndpkg.author", L"Author").c_str());
+  SetWindowTextW(state->hWidgetStatusLabel, Tr("ndpkg.installationStatus", L"Installation Status").c_str());
+  SetWindowTextW(state->hAddonsLabel, Tr("ndpkg.includedAddons", L"Included Addons").c_str());
+  SetWindowTextW(state->hCancel, Tr("button.cancel", L"Cancel").c_str());
+  LVCOLUMNW column{};
+  column.mask = LVCF_TEXT;
+  column.pszText = const_cast<wchar_t *>(Tr("ndpkg.addon", L"Addon").c_str());
+  ListView_SetColumn(state->hAddons, 0, &column);
+  column.pszText = const_cast<wchar_t *>(Tr("ndpkg.status", L"Status").c_str());
+  ListView_SetColumn(state->hAddons, 1, &column);
+  if (state->packageLoaded) UpdateUiWithPackage(state);
+  else {
+    SetWindowTextW(state->hTitle, Tr("ndpkg.selectPackage", L"Select a package to view details").c_str());
+    SetWindowTextW(state->hInstall, Tr("button.install", L"Install").c_str());
+  }
+  LONG_PTR style = GetWindowLongPtrW(state->hwnd, GWL_EXSTYLE);
+  if (Localization::IsRtl()) style |= WS_EX_LAYOUTRTL;
+  else style &= ~static_cast<LONG_PTR>(WS_EX_LAYOUTRTL);
+  style &= ~static_cast<LONG_PTR>(WS_EX_RTLREADING);
+  SetWindowLongPtrW(state->hwnd, GWL_EXSTYLE, style);
+  SetWindowPos(state->hwnd, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+  RedrawWindow(state->hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 bool LoadPackageFromPath(AppState *state, const fs::path &packagePath,
@@ -1340,145 +1310,257 @@ void HandleInstall(AppState *state) {
   DestroyWindow(state->hwnd);
 }
 
+
+// Scale a 96-DPI design pixel to the state's current DPI.
+static inline int S(int v, UINT dpi) {
+  return DpiUtil::Scale(v, dpi);
+}
+
+// Create/recreate all fonts using the system UI font at the current DPI.
+static void CreateInstallerFonts(AppState *state) {
+  if (!state) return;
+
+  if (state->hTitleFont)  { DeleteObject(state->hTitleFont);  state->hTitleFont  = nullptr; }
+  if (state->hUiFont)     { DeleteObject(state->hUiFont);     state->hUiFont     = nullptr; }
+  if (state->hStatusFont) { DeleteObject(state->hStatusFont); state->hStatusFont = nullptr; }
+
+  // Regular UI font — labels, values, buttons, list view.
+  state->hUiFont = FontUtil::CreateSystemFont(state->dpi);
+
+  // Small caps font for category labels (WIDGET NAME, VERSION, etc.) — same size, normal weight.
+  state->hStatusFont = FontUtil::CreateSystemFont(state->dpi);
+
+  // Title font — bold, ~1.6× bigger, for the widget/package name.
+  state->hTitleFont = FontUtil::CreateSystemFont(state->dpi, FW_BOLD, 160);
+}
+
+// Reposition and resize all child controls to match current DPI / client size.
+static void RelayoutInstaller(AppState *state) {
+  if (!state || !state->hwnd) return;
+  const UINT dpi = state->dpi;
+
+  RECT rc{};
+  GetClientRect(state->hwnd, &rc);
+  const int cw = rc.right;
+  const int ch = rc.bottom;
+
+  // ── title bar label ────────────────────────────────────────────────────────
+  if (state->hTitle)
+    SetWindowPos(state->hTitle, nullptr, S(16,dpi), S(10,dpi),
+                 cw - S(32,dpi), S(34,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+
+  // ── Widget Details group box ───────────────────────────────────────────────
+  const int grpL = S(16,dpi);
+  const int grpT = S(58,dpi);
+  const int grpW = S(300,dpi);
+  const int grpH = S(346,dpi);
+  HWND hGrpD = GetDlgItem(state->hwnd, 0); // group boxes have no stored HWND,
+  // so move by enumerating — simpler to just rely on Relayout being called
+  // after creation which already set positions. We only need to move the
+  // content controls here.
+
+  // Details content
+  if (state->hNameLabel)
+    SetWindowPos(state->hNameLabel, nullptr, S(30,dpi), S(84,dpi), S(130,dpi), S(17,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hName)
+    SetWindowPos(state->hName, nullptr, S(30,dpi), S(103,dpi), S(272,dpi), S(25,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hVersionLabel)
+    SetWindowPos(state->hVersionLabel, nullptr, S(30,dpi), S(143,dpi), S(110,dpi), S(17,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hVersion)
+    SetWindowPos(state->hVersion, nullptr, S(30,dpi), S(161,dpi), S(110,dpi), S(23,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hAuthorLabel)
+    SetWindowPos(state->hAuthorLabel, nullptr, S(165,dpi), S(143,dpi), S(110,dpi), S(17,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hAuthor)
+    SetWindowPos(state->hAuthor, nullptr, S(165,dpi), S(161,dpi), S(110,dpi), S(23,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hWidgetStatusLabel)
+    SetWindowPos(state->hWidgetStatusLabel, nullptr, S(30,dpi), S(202,dpi), S(180,dpi), S(17,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hWidgetStatus)
+    SetWindowPos(state->hWidgetStatus, nullptr, S(30,dpi), S(220,dpi), S(272,dpi), S(22,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hAddonsLabel)
+    SetWindowPos(state->hAddonsLabel, nullptr, S(30,dpi), S(258,dpi), S(160,dpi), S(17,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hAddons)
+    SetWindowPos(state->hAddons, nullptr, S(30,dpi), S(278,dpi), S(272,dpi), S(116,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+
+  // Preview
+  if (state->hPreview)
+    SetWindowPos(state->hPreview, nullptr, S(340,dpi), S(86,dpi), S(324,dpi), S(266,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+
+  // Bottom buttons / progress
+  const int btnY = S(364,dpi);
+  const int btnH = S(30,dpi);
+  if (state->hInstall)
+    SetWindowPos(state->hInstall, nullptr, S(468,dpi), btnY, S(95,dpi), btnH, SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hCancel)
+    SetWindowPos(state->hCancel, nullptr, S(571,dpi), btnY, S(95,dpi), btnH, SWP_NOZORDER|SWP_NOACTIVATE);
+  if (state->hProgress)
+    SetWindowPos(state->hProgress, nullptr, S(468,dpi), S(370,dpi), S(198,dpi), S(20,dpi), SWP_NOZORDER|SWP_NOACTIVATE);
+}
+
+// Push new fonts to every live control after font recreation.
+static void ResendInstallerFonts(AppState *state) {
+  if (!state) return;
+  auto sf = [](HWND h, HFONT f){ if (h && f) SendMessageW(h, WM_SETFONT, (WPARAM)f, TRUE); };
+  sf(state->hTitle,             state->hTitleFont);
+  sf(state->hNameLabel,         state->hStatusFont);
+  sf(state->hName,              state->hUiFont);
+  sf(state->hVersionLabel,      state->hStatusFont);
+  sf(state->hVersion,           state->hUiFont);
+  sf(state->hAuthorLabel,       state->hStatusFont);
+  sf(state->hAuthor,            state->hUiFont);
+  sf(state->hWidgetStatusLabel, state->hStatusFont);
+  sf(state->hWidgetStatus,      state->hStatusFont);
+  sf(state->hAddonsLabel,       state->hStatusFont);
+  sf(state->hAddons,            state->hUiFont);
+  sf(state->hInstall,           state->hUiFont);
+  sf(state->hCancel,            state->hUiFont);
+}
+
+static void InstallerApplyTheme(HWND hwnd, AppState *state) {
+  if (!state) return;
+
+  WindowsTheme::Refresh();
+  state->isDarkMode = WindowsTheme::IsUsingDarkMode();
+
+  // Theme the dark titlebar and every child control WITHOUT installing the
+  // WindowsTheme parent subclass — this WndProc keeps ownership of
+  // WM_CTLCOLORSTATIC / WM_ERASEBKGND below. The progress bar is recolored too,
+  // since PBM_SETBARCOLOR is ignored while visual styles are active.
+  WindowsTheme::ApplyToControlTree(hwnd, state->hProgress);
+
+  RedrawWindow(hwnd, nullptr, nullptr,
+               RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   AppState *state =
       reinterpret_cast<AppState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+  if (msg == g_languageChangedMessage && state) {
+    Localization::Initialize();
+    RefreshLocalizedUi(state);
+    return 0;
+  }
+  if (msg == g_themeChangedMessage && state) {
+    InstallerApplyTheme(hwnd, state);
+    return 0;
+  }
 
   switch (msg) {
   case WM_CREATE: {
     auto *cs = reinterpret_cast<CREATESTRUCTW *>(lParam);
     auto *appState = reinterpret_cast<AppState *>(cs->lpCreateParams);
     appState->hwnd = hwnd;
+    WindowsTheme::Initialize();
     SetWindowLongPtrW(hwnd, GWLP_USERDATA,
                       reinterpret_cast<LONG_PTR>(appState));
     state = appState;
+    state->dpi = GetDpiForWindow(hwnd);
 
     RECT rc{};
     GetClientRect(hwnd, &rc);
 
-    state->hTitle = CreateWindowW(
-        L"STATIC", L"Select a package to view details", WS_CHILD | WS_VISIBLE,
-        16, 10, 656, 34, hwnd, reinterpret_cast<HMENU>(IDC_WIDGET_TITLE),
-        nullptr, nullptr);
-    state->hTitleFont =
-        CreateFontW(-26, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                    DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    state->hUiFont = CreateFontW(-16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                                 DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    state->hStatusFont = CreateFontW(
-        -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-        DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    SendMessageW(state->hTitle, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hTitleFont), TRUE);
+    // Create fonts first (needed for WM_SETFONT calls below).
+    CreateInstallerFonts(state);
 
-    HWND hGroupDetails = CreateWindowW(
-        L"BUTTON", L"Widget Details", WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 16,
-        58, 300, 346, hwnd, nullptr, nullptr, nullptr);
-    state->hNameLabel = CreateWindowW(L"STATIC", L"WIDGET NAME",
-                                      WS_CHILD | WS_VISIBLE, 30, 84, 130, 17,
-                                      hwnd, nullptr, nullptr, nullptr);
-    state->hName = CreateWindowW(
-        L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 30, 103, 272, 25,
+    state->hTitle = CreateWindowW(
+        L"STATIC", Localization::Text("ndpkg.selectPackage").c_str(), WS_CHILD | WS_VISIBLE,
+        S(16,state->dpi), S(10,state->dpi), rc.right - S(32,state->dpi), S(34,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_WIDGET_TITLE), nullptr, nullptr);
+
+    state->hGroupDetails = CreateWindowW(
+        L"BUTTON", Localization::Text("ndpkg.widgetDetails").c_str(), WS_CHILD | WS_VISIBLE | BS_GROUPBOX | WS_CLIPSIBLINGS,
+        S(16,state->dpi), S(58,state->dpi), S(300,state->dpi), S(346,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hNameLabel = CreateWindowW(L"STATIC", Localization::Text("ndpkg.name").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        S(30,state->dpi), S(84,state->dpi), S(130,state->dpi), S(17,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hName = CreateWindowW(L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
+        S(30,state->dpi), S(103,state->dpi), S(272,state->dpi), S(25,state->dpi),
         hwnd, reinterpret_cast<HMENU>(IDC_NAME), nullptr, nullptr);
-    state->hVersionLabel = CreateWindowW(L"STATIC", L"VERSION",
-                                         WS_CHILD | WS_VISIBLE, 30, 143, 110,
-                                         17, hwnd, nullptr, nullptr, nullptr);
-    state->hVersion = CreateWindowW(
-        L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 30, 161, 110, 23,
+    state->hVersionLabel = CreateWindowW(L"STATIC", Localization::Text("ndpkg.version").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        S(30,state->dpi), S(143,state->dpi), S(110,state->dpi), S(17,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hVersion = CreateWindowW(L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
+        S(30,state->dpi), S(161,state->dpi), S(110,state->dpi), S(23,state->dpi),
         hwnd, reinterpret_cast<HMENU>(IDC_VERSION), nullptr, nullptr);
-    state->hAuthorLabel = CreateWindowW(L"STATIC", L"AUTHOR",
-                                        WS_CHILD | WS_VISIBLE, 165, 143, 110,
-                                        17, hwnd, nullptr, nullptr, nullptr);
-    state->hAuthor = CreateWindowW(
-        L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 165, 161, 110, 23,
+    state->hAuthorLabel = CreateWindowW(L"STATIC", Localization::Text("ndpkg.author").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        S(165,state->dpi), S(143,state->dpi), S(110,state->dpi), S(17,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hAuthor = CreateWindowW(L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
+        S(165,state->dpi), S(161,state->dpi), S(110,state->dpi), S(23,state->dpi),
         hwnd, reinterpret_cast<HMENU>(IDC_AUTHOR), nullptr, nullptr);
-    state->hWidgetStatusLabel = CreateWindowW(
-        L"STATIC", L"INSTALLATION STATUS", WS_CHILD | WS_VISIBLE, 30, 202,
-        180, 17, hwnd, nullptr, nullptr, nullptr);
-    state->hWidgetStatus = CreateWindowW(
-        L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, 30, 220, 272, 22,
-        hwnd,
-        reinterpret_cast<HMENU>(IDC_WIDGET_STATUS), nullptr, nullptr);
-    state->hAddonsLabel = CreateWindowW(
-        L"STATIC", L"INCLUDED ADDONS", WS_CHILD | WS_VISIBLE, 30, 258, 160,
-        17, hwnd, nullptr, nullptr, nullptr);
-    state->hAddons = CreateWindowExW(
-        WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS, 30, 278, 272,
-        116, hwnd, reinterpret_cast<HMENU>(IDC_ADDONS), nullptr, nullptr);
-    ListView_SetExtendedListViewStyle(
-        state->hAddons, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT |
-                            LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
+    state->hWidgetStatusLabel = CreateWindowW(L"STATIC", Localization::Text("ndpkg.installationStatus").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        S(30,state->dpi), S(202,state->dpi), S(180,state->dpi), S(17,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hWidgetStatus = CreateWindowW(L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_LEFT,
+        S(30,state->dpi), S(220,state->dpi), S(272,state->dpi), S(22,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_WIDGET_STATUS), nullptr, nullptr);
+    state->hAddonsLabel = CreateWindowW(L"STATIC", Localization::Text("ndpkg.includedAddons").c_str(),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+        S(30,state->dpi), S(258,state->dpi), S(160,state->dpi), S(17,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hAddons = CreateWindowExW(0, WC_LISTVIEWW, L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | LVS_REPORT | LVS_SHOWSELALWAYS,
+        S(30,state->dpi), S(278,state->dpi), S(272,state->dpi), S(116,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_ADDONS), nullptr, nullptr);
+    ListView_SetExtendedListViewStyle(state->hAddons,
+        LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
     LVCOLUMNW col{};
     col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-    col.pszText = const_cast<LPWSTR>(L"Addon");
-    col.cx = 140;
+    col.pszText = const_cast<LPWSTR>(Localization::Text("ndpkg.addon").c_str());
+    col.cx = S(140,state->dpi);
     col.iSubItem = 0;
     ListView_InsertColumn(state->hAddons, 0, &col);
-    col.pszText = const_cast<LPWSTR>(L"Status");
-    col.cx = 120;
+    col.pszText = const_cast<LPWSTR>(Localization::Text("ndpkg.status").c_str());
+    col.cx = S(120,state->dpi);
     col.iSubItem = 1;
     ListView_InsertColumn(state->hAddons, 1, &col);
 
-    HWND hGroupVisuals = CreateWindowW(
-        L"BUTTON", L"Widget Visuals", WS_CHILD | WS_VISIBLE | BS_GROUPBOX, 324,
-        58, 356, 346, hwnd, nullptr, nullptr, nullptr);
-    state->hPreview = CreateWindowExW(
-        WS_EX_CLIENTEDGE, L"STATIC", L"",
-        WS_CHILD | WS_VISIBLE | SS_BITMAP | SS_CENTERIMAGE, 340, 86, 324, 266,
+    state->hGroupVisuals = CreateWindowW(
+        L"BUTTON", Localization::Text("ndpkg.widgetVisuals").c_str(), WS_CHILD | WS_VISIBLE | BS_GROUPBOX | WS_CLIPSIBLINGS,
+        S(324,state->dpi), S(58,state->dpi), S(356,state->dpi), S(346,state->dpi),
+        hwnd, nullptr, nullptr, nullptr);
+    state->hPreview = CreateWindowExW(0, L"STATIC", L"",
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | SS_BITMAP | SS_CENTERIMAGE,
+        S(340,state->dpi), S(86,state->dpi), S(324,state->dpi), S(266,state->dpi),
         hwnd, reinterpret_cast<HMENU>(IDC_PREVIEW), nullptr, nullptr);
 
-    state->hInstall = CreateWindowW(
-        L"BUTTON", L"Install", WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON, 468,
-        364, 95, 30, hwnd, reinterpret_cast<HMENU>(IDC_INSTALL), nullptr,
-        nullptr);
-    state->hCancel = CreateWindowW(
-        L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 571, 364,
-        95, 30, hwnd, reinterpret_cast<HMENU>(IDC_CANCEL), nullptr, nullptr);
-    state->hProgress = CreateWindowExW(
-        0, PROGRESS_CLASSW, L"", WS_CHILD, 468, 370, 198, 20, hwnd,
-        reinterpret_cast<HMENU>(IDC_PROGRESS), nullptr, nullptr);
+    state->hInstall = CreateWindowW(L"BUTTON", Localization::Text("button.install").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+        S(468,state->dpi), S(364,state->dpi), S(95,state->dpi), S(30,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_INSTALL), nullptr, nullptr);
+    state->hCancel = CreateWindowW(L"BUTTON", Localization::Text("button.cancel").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        S(571,state->dpi), S(364,state->dpi), S(95,state->dpi), S(30,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_CANCEL), nullptr, nullptr);
+    state->hProgress = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD,
+        S(468,state->dpi), S(370,state->dpi), S(198,state->dpi), S(20,state->dpi),
+        hwnd, reinterpret_cast<HMENU>(IDC_PROGRESS), nullptr, nullptr);
     SendMessageW(state->hProgress, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
     SendMessageW(state->hProgress, PBM_SETPOS, 0, 0);
     ShowWindow(state->hProgress, SW_HIDE);
 
-    SendMessageW(hGroupDetails, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hNameLabel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hName, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hVersionLabel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hVersion, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hAuthorLabel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hAuthor, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hWidgetStatus, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hWidgetStatusLabel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hAddonsLabel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hStatusFont), TRUE);
-    SendMessageW(state->hAddons, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(hGroupVisuals, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hInstall, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
-    SendMessageW(state->hCancel, WM_SETFONT,
-                 reinterpret_cast<WPARAM>(state->hUiFont), TRUE);
+    // Push group boxes behind their sibling content controls.
+    SetWindowPos(state->hGroupDetails, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(state->hGroupVisuals, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    // Send fonts to all controls.
+    SendMessageW(state->hGroupDetails, WM_SETFONT, (WPARAM)state->hUiFont, TRUE);
+    SendMessageW(state->hGroupVisuals, WM_SETFONT, (WPARAM)state->hUiFont, TRUE);
+    ResendInstallerFonts(state);
 
     EnableWindow(state->hInstall, FALSE);
     if (state->packageLoaded) {
       UpdateUiWithPackage(state);
     }
+    InstallerApplyTheme(hwnd, state);
     return 0;
   }
   case WM_COMMAND:
@@ -1497,19 +1579,34 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (state) {
       HDC hdc = reinterpret_cast<HDC>(wParam);
       HWND control = reinterpret_cast<HWND>(lParam);
-      SetBkColor(hdc, kWindowBgColor);
-      if (control == state->hNameLabel || control == state->hVersionLabel ||
-          control == state->hAuthorLabel ||
-          control == state->hWidgetStatusLabel ||
-          control == state->hAddonsLabel) {
-        SetTextColor(hdc, RGB(100, 108, 120));
-      } else if (control == state->hWidgetStatus) {
-        SetTextColor(hdc, RGB(0, 102, 180));
-      } else if (control == state->hName || control == state->hVersion ||
-                 control == state->hAuthor) {
-        SetTextColor(hdc, RGB(30, 35, 45));
+      if (state->isDarkMode) {
+        SetBkColor(hdc, WindowsTheme::GetDarkBackgroundColor());
+        if (control == state->hNameLabel || control == state->hVersionLabel ||
+            control == state->hAuthorLabel ||
+            control == state->hWidgetStatusLabel ||
+            control == state->hAddonsLabel) {
+          SetTextColor(hdc, RGB(148, 155, 165));
+        } else if (control == state->hWidgetStatus) {
+          SetTextColor(hdc, RGB(96, 205, 255));
+        } else {
+          SetTextColor(hdc, RGB(224, 224, 224));
+        }
+        return reinterpret_cast<LRESULT>(WindowsTheme::GetDarkBackgroundBrush());
+      } else {
+        SetBkColor(hdc, kWindowBgColor);
+        if (control == state->hNameLabel || control == state->hVersionLabel ||
+            control == state->hAuthorLabel ||
+            control == state->hWidgetStatusLabel ||
+            control == state->hAddonsLabel) {
+          SetTextColor(hdc, RGB(100, 108, 120));
+        } else if (control == state->hWidgetStatus) {
+          SetTextColor(hdc, RGB(0, 102, 180));
+        } else if (control == state->hName || control == state->hVersion ||
+                   control == state->hAuthor) {
+          SetTextColor(hdc, RGB(30, 35, 45));
+        }
+        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
       }
-      return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
     }
     break;
   case WM_CLOSE:
@@ -1539,6 +1636,42 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     PostQuitMessage(0);
     return 0;
+  case WM_SETTINGCHANGE:
+    InstallerApplyTheme(hwnd, state);
+    return 0;
+  case WM_DPICHANGED: {
+    if (!state) break;
+    state->dpi = LOWORD(wParam);
+    // Resize window to the rect Windows suggests for the new DPI.
+    const RECT *r = reinterpret_cast<const RECT *>(lParam);
+    SetWindowPos(hwnd, nullptr, r->left, r->top,
+                 r->right - r->left, r->bottom - r->top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    // Recreate fonts and reposition all controls at the new DPI.
+    CreateInstallerFonts(state);
+    ResendInstallerFonts(state);
+    RelayoutInstaller(state);
+    // Reload the preview bitmap at the new size.
+    if (state->hPreviewBitmap) {
+      DeleteObject(state->hPreviewBitmap);
+      state->hPreviewBitmap = nullptr;
+    }
+    if (state->packageLoaded && !state->info.previewImagePath.empty()) {
+      state->hPreviewBitmap = LoadScaledPreviewBitmap(state->info.previewImagePath, state->hPreview);
+      SendMessageW(state->hPreview, STM_SETIMAGE, IMAGE_BITMAP,
+                   state->hPreviewBitmap ? reinterpret_cast<LPARAM>(state->hPreviewBitmap) : 0);
+    }
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    return 0;
+  }
+  case WM_ERASEBKGND:
+    if (state && state->isDarkMode) {
+      RECT rc; GetClientRect(hwnd, &rc);
+      FillRect(reinterpret_cast<HDC>(wParam), &rc,
+               WindowsTheme::GetDarkBackgroundBrush());
+      return 1;
+    }
+    break;
   }
 
   return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1551,6 +1684,15 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
   icc.dwSize = sizeof(icc);
   icc.dwICC = ICC_STANDARD_CLASSES;
   InitCommonControlsEx(&icc);
+
+  WindowsTheme::Initialize();
+  Localization::Initialize();
+  const std::wstring installationScope = CommonSettings::GetInstallationScopeId();
+  g_manageWindowScopeProperty = L"Novadesk.Manage.InstallationScope." + installationScope;
+  const std::wstring languageMessageName = L"Novadesk.LanguageChanged." + installationScope;
+  const std::wstring themeMessageName = L"Novadesk.ThemeChanged." + installationScope;
+  g_languageChangedMessage = RegisterWindowMessageW(languageMessageName.c_str());
+  g_themeChangedMessage = RegisterWindowMessageW(themeMessageName.c_str());
 
   Gdiplus::GdiplusStartupInput gdiplusInput;
   AppState state;
@@ -1607,17 +1749,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
   constexpr int kWindowWidth = 708;
   constexpr int kWindowHeight = 452;
+  // Get the DPI of the primary monitor to size the window correctly before creation.
+  const UINT primaryDpi = GetDpiForSystem();
+  const int scaledW = DpiUtil::Scale(kWindowWidth, primaryDpi);
+  const int scaledH = DpiUtil::Scale(kWindowHeight, primaryDpi);
   RECT workArea{};
   SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
   const int windowX =
-      workArea.left + ((workArea.right - workArea.left) - kWindowWidth) / 2;
+      workArea.left + ((workArea.right - workArea.left) - scaledW) / 2;
   const int windowY =
-      workArea.top + ((workArea.bottom - workArea.top) - kWindowHeight) / 2;
+      workArea.top + ((workArea.bottom - workArea.top) - scaledH) / 2;
 
   HWND hwnd =
-      CreateWindowExW(0, kWindowClassName, kWindowTitle,
+      CreateWindowExW(Localization::IsRtl() ? WS_EX_LAYOUTRTL : 0,
+                      kWindowClassName, Localization::Text("ndpkg.title").c_str(),
                       WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                      windowX, windowY, kWindowWidth, kWindowHeight, nullptr,
+                      windowX, windowY, scaledW, scaledH, nullptr,
                       nullptr, hInstance, &state);
 
   if (!hwnd) {

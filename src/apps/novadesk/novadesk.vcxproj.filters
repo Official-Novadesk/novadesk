@@ -54,6 +54,9 @@
     <ClCompile Include="domain\ColorPickerPopup.cpp">
       <Filter>domain</Filter>
     </ClCompile>
+    <ClCompile Include="domain\OptionListPopup.cpp">
+      <Filter>domain</Filter>
+    </ClCompile>
     <ClCompile Include="domain\Novadesk.cpp">
       <Filter>domain</Filter>
     </ClCompile>
@@ -61,6 +64,15 @@
       <Filter>domain</Filter>
     </ClCompile>
     <ClCompile Include="domain\WidgetContextMenuHelper.cpp">
+      <Filter>domain</Filter>
+    </ClCompile>
+    <ClCompile Include="domain\WidgetSettings.cpp">
+      <Filter>domain</Filter>
+    </ClCompile>
+    <ClCompile Include="domain\SettingsPanel.cpp">
+      <Filter>domain</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\common\WindowsTheme.cpp">
       <Filter>domain</Filter>
     </ClCompile>
     <ClCompile Include="domain\WidgetLayoutHelper.cpp">
@@ -162,6 +174,21 @@
     <ClCompile Include="render\ColorPickerElement.cpp">
       <Filter>render</Filter>
     </ClCompile>
+    <ClCompile Include="render\ToggleSwitchElement.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="render\CheckBoxElement.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="render\SliderElement.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="render\DropDownElement.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
+    <ClCompile Include="render\ComboBoxElement.cpp">
+      <Filter>render</Filter>
+    </ClCompile>
     <ClCompile Include="render\Tooltip.cpp">
       <Filter>render</Filter>
     </ClCompile>
@@ -219,6 +246,21 @@
     <ClCompile Include="scripting\quickjs\parser\PropertyParserColorPicker.cpp">
       <Filter>scripting\quickjs\parser</Filter>
     </ClCompile>
+    <ClCompile Include="scripting\quickjs\parser\PropertyParserToggleSwitch.cpp">
+      <Filter>scripting\quickjs\parser</Filter>
+    </ClCompile>
+    <ClCompile Include="scripting\quickjs\parser\PropertyParserCheckBox.cpp">
+      <Filter>scripting\quickjs\parser</Filter>
+    </ClCompile>
+    <ClCompile Include="scripting\quickjs\parser\PropertyParserSlider.cpp">
+      <Filter>scripting\quickjs\parser</Filter>
+    </ClCompile>
+    <ClCompile Include="scripting\quickjs\parser\PropertyParserDropDown.cpp">
+      <Filter>scripting\quickjs\parser</Filter>
+    </ClCompile>
+    <ClCompile Include="scripting\quickjs\parser\PropertyParserComboBox.cpp">
+      <Filter>scripting\quickjs\parser</Filter>
+    </ClCompile>
     <ClCompile Include="scripting\quickjs\parser\PropertyParserWidgetWindow.cpp">
       <Filter>scripting\quickjs\parser</Filter>
     </ClCompile>
@@ -243,7 +285,10 @@
     <ClCompile Include="shared\Utils.cpp">
       <Filter>shared</Filter>
     </ClCompile>
-    <ClCompile Include="shared\ZipUtils.cpp">
+    <ClCompile Include="..\..\common\ZipUtils.cpp">
+      <Filter>shared</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\common\StringUtils.cpp">
       <Filter>shared</Filter>
     </ClCompile>
     <ClCompile Include="..\..\third_party\zlib\adler32.c">
@@ -299,7 +344,10 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="shared\ZipUtils.h">
+    <ClInclude Include="..\..\common\ZipUtils.h">
+      <Filter>shared</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\common\StringUtils.h">
       <Filter>shared</Filter>
     </ClInclude>
     <ClInclude Include="domain\DesktopManager.h">
@@ -311,6 +359,12 @@
     <ClInclude Include="domain\ColorPickerPopup.h">
       <Filter>domain</Filter>
     </ClInclude>
+    <ClInclude Include="domain\OptionListPopup.h">
+      <Filter>domain</Filter>
+    </ClInclude>
+    <ClInclude Include="render\OptionListHost.h">
+      <Filter>render</Filter>
+    </ClInclude>
     <ClInclude Include="domain\Novadesk.h">
       <Filter>domain</Filter>
     </ClInclude>
@@ -318,6 +372,15 @@
       <Filter>domain</Filter>
     </ClInclude>
     <ClInclude Include="domain\WidgetContextMenuHelper.h">
+      <Filter>domain</Filter>
+    </ClInclude>
+    <ClInclude Include="domain\WidgetSettings.h">
+      <Filter>domain</Filter>
+    </ClInclude>
+    <ClInclude Include="domain\SettingsPanel.h">
+      <Filter>domain</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\common\WindowsTheme.h">
       <Filter>domain</Filter>
     </ClInclude>
     <ClInclude Include="domain\WidgetLayoutHelper.h">
@@ -420,6 +483,21 @@
       <Filter>render</Filter>
     </ClInclude>
     <ClInclude Include="render\ColorPickerElement.h">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="render\ToggleSwitchElement.h">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="render\CheckBoxElement.h">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="render\SliderElement.h">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="render\DropDownElement.h">
+      <Filter>render</Filter>
+    </ClInclude>
+    <ClInclude Include="render\ComboBoxElement.h">
       <Filter>render</Filter>
     </ClInclude>
     <ClInclude Include="render\Tooltip.h">

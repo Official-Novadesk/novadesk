@@ -14,6 +14,7 @@
 #include <d2d1.h>
 #include <windows.h>
 
+#include "../../../domain/WidgetSettings.h"
 #include "../../../render/BarElement.h"
 #include "../../../render/BitmapElement.h"
 #include "../../../render/ButtonElement.h"
@@ -25,6 +26,10 @@
 #include "../../../render/TextElement.h"
 #include "../../../render/InputBoxElement.h"
 #include "../../../render/ColorPickerElement.h"
+#include "../../../render/ToggleSwitchElement.h"
+#include "../../../render/CheckBoxElement.h"
+#include "../../../render/SliderElement.h"
+#include "../../../render/DropDownElement.h"
 
 /**
  * @brief Property parser option structs for all element types.
@@ -165,6 +170,8 @@ struct ElementOptions {
   bool showScrollbarX = true;
   bool hasShowScrollbarY = false;
   bool showScrollbarY = true;
+  bool hasScrollbarOnLeft = false;
+  bool scrollbarOnLeft = false;
   bool hasScrollbarWidth = false;
   int scrollbarWidth = 6;
   bool hasScrollbarHoverWidth = false;
@@ -312,6 +319,7 @@ struct TextOptions : public ElementOptions {
   int fontWeight = 400;
   bool italic = false;
   TextAlignment textAlign = TEXT_ALIGN_LEFT_TOP;
+  bool rightToLeft = false;
   TextClip clip = TEXT_CLIP_NONE;
   std::wstring fontPath;
   std::vector<TextShadow> shadows;
@@ -415,6 +423,260 @@ struct ColorPickerOptions : public ElementOptions {
   int onCancelCallbackId = -1;
   int onEyedropperOpenCallbackId = -1;
   int onEyedropperPickCallbackId = -1;
+};
+
+/// Toggle switch element options.
+struct ToggleSwitchOptions : public ElementOptions {
+  bool checked = false;
+
+  COLORREF onColor = RGB(59, 130, 246);
+  BYTE onAlpha = 255;
+  COLORREF offColor = RGB(63, 63, 70);
+  BYTE offAlpha = 255;
+  float borderWidth = 0.0f;
+  COLORREF borderColor = RGB(0, 0, 0);
+  BYTE borderAlpha = 255;
+  float borderRadius = -1.0f; ///< < 0 = auto (height / 2).
+  float opacity = 1.0f;
+
+  COLORREF knobColor = RGB(255, 255, 255);
+  BYTE knobAlpha = 255;
+  float knobBorderWidth = 0.0f;
+  COLORREF knobBorderColor = RGB(0, 0, 0);
+  BYTE knobBorderAlpha = 255;
+  float knobSize = 0.0f;    ///< 0 = auto from height.
+  float knobPadding = 2.0f;
+
+  bool disabled = false;
+  COLORREF disabledTrackColor = RGB(80, 80, 88);
+  BYTE disabledTrackAlpha = 255;
+  COLORREF disabledKnobColor = RGB(150, 150, 158);
+  BYTE disabledKnobAlpha = 255;
+  bool hasHoverTrackColor = false;
+  COLORREF hoverTrackColor = RGB(0, 0, 0);
+  BYTE hoverTrackAlpha = 255;
+
+  int onChangeCallbackId = -1;
+};
+
+/// Check box element options.
+struct CheckBoxOptions : public ElementOptions {
+  bool checked = false;
+  bool indeterminate = false; ///< Overrides checked when true.
+  bool triState = false;      ///< Include indeterminate in the click cycle.
+
+  float boxSize = 0.0f; ///< 0 = auto from min(width, height).
+  float borderRadius = 3.0f;
+  COLORREF uncheckedBorderColor = RGB(113, 113, 122);
+  BYTE uncheckedBorderAlpha = 255;
+  float uncheckedBorderWidth = 1.5f;
+  COLORREF checkedColor = RGB(59, 130, 246);
+  BYTE checkedAlpha = 255;
+  float boxOpacity = 1.0f;
+
+  COLORREF checkColor = RGB(255, 255, 255);
+  BYTE checkAlpha = 255;
+  float checkThickness = 2.0f;
+
+  bool disabled = false;
+  COLORREF disabledBoxColor = RGB(80, 80, 88);
+  BYTE disabledBoxAlpha = 255;
+  COLORREF disabledCheckColor = RGB(150, 150, 158);
+  BYTE disabledCheckAlpha = 255;
+  bool hasHoverBorderColor = false;
+  COLORREF hoverBorderColor = RGB(0, 0, 0);
+  BYTE hoverBorderAlpha = 255;
+
+  int onChangeCallbackId = -1;
+};
+
+/// Slider element options.
+struct SliderOptions : public ElementOptions {
+  double value = 0.0;
+  double minValue = 0.0;
+  double maxValue = 100.0;
+  double step = 1.0; ///< <= 0 disables snapping.
+  bool vertical = false;
+
+  float trackThickness = 4.0f;
+  float trackBorderRadius = -1.0f; ///< < 0 = thickness / 2.
+  COLORREF trackColor = RGB(63, 63, 70);
+  BYTE trackAlpha = 255;
+  COLORREF fillColor = RGB(59, 130, 246);
+  BYTE fillAlpha = 255;
+  float sliderOpacity = 1.0f;
+
+  float thumbSize = 0.0f; ///< 0 = auto.
+  COLORREF thumbColor = RGB(255, 255, 255);
+  BYTE thumbAlpha = 255;
+  float thumbBorderWidth = 0.0f;
+  COLORREF thumbBorderColor = RGB(0, 0, 0);
+  BYTE thumbBorderAlpha = 255;
+  bool hasHoverThumbColor = false;
+  COLORREF hoverThumbColor = RGB(0, 0, 0);
+  BYTE hoverThumbAlpha = 255;
+  bool hasPressedThumbColor = false;
+  COLORREF pressedThumbColor = RGB(0, 0, 0);
+  BYTE pressedThumbAlpha = 255;
+
+  bool disabled = false;
+  COLORREF disabledTrackColor = RGB(80, 80, 88);
+  BYTE disabledTrackAlpha = 255;
+  COLORREF disabledFillColor = RGB(80, 80, 88);
+  BYTE disabledFillAlpha = 255;
+  COLORREF disabledThumbColor = RGB(150, 150, 158);
+  BYTE disabledThumbAlpha = 255;
+
+  int onChangeCallbackId = -1;
+  int onInputCallbackId = -1;
+};
+
+/// Drop-down element options.
+struct DropDownOptions : public ElementOptions {
+  std::vector<DropDownOption> options;
+  bool hasOptions = false; ///< `options` key present (empty array clears).
+  int selectedIndex = -1;
+  std::wstring selectedValue;
+  bool hasSelectedValue = false;
+  std::wstring placeholder;
+
+  float boxOpacity = 1.0f;
+  COLORREF backgroundColor = RGB(45, 45, 54);
+  BYTE backgroundAlpha = 255;
+  float borderWidth = 1.0f;
+  COLORREF borderColor = RGB(63, 63, 70);
+  BYTE borderAlpha = 255;
+  float borderRadius = 6.0f;
+  float paddingLeft = 10.0f;
+  float paddingRight = 10.0f;
+  bool rightToLeft = false;
+
+  COLORREF chevronColor = RGB(200, 200, 208);
+  BYTE chevronAlpha = 255;
+  float chevronSize = 6.0f;
+  float chevronGap = 10.0f;
+
+  std::wstring fontFace = L"Segoe UI";
+  int fontSize = 12;
+  int fontWeight = 400;
+  COLORREF fontColor = RGB(228, 228, 231);
+  BYTE fontAlpha = 255;
+  COLORREF placeholderColor = RGB(140, 140, 150);
+  BYTE placeholderAlpha = 255;
+  UINT maxDisplayLength = 0;
+
+  bool disabled = false;
+  COLORREF hoverBorderColor = RGB(90, 90, 104);
+  BYTE hoverBorderAlpha = 255;
+  COLORREF openBorderColor = RGB(59, 130, 246);
+  BYTE openBorderAlpha = 255;
+  COLORREF disabledBackgroundColor = RGB(40, 40, 48);
+  BYTE disabledBackgroundAlpha = 255;
+  COLORREF disabledBorderColor = RGB(60, 60, 68);
+  BYTE disabledBorderAlpha = 255;
+  COLORREF disabledTextColor = RGB(115, 115, 125);
+  BYTE disabledTextAlpha = 255;
+
+  COLORREF popupBackground = RGB(36, 36, 44);
+  BYTE popupBackgroundAlpha = 255;
+  COLORREF popupBorderColor = RGB(63, 63, 70);
+  BYTE popupBorderAlpha = 255;
+  COLORREF popupHoverColor = RGB(52, 52, 64);
+  BYTE popupHoverAlpha = 255;
+  COLORREF popupSelectedColor = RGB(59, 130, 246);
+  BYTE popupSelectedAlpha = 255;
+  COLORREF popupTextColor = RGB(228, 228, 231);
+  BYTE popupTextAlpha = 255;
+  COLORREF popupCheckColor = RGB(59, 130, 246);
+  BYTE popupCheckAlpha = 255;
+  int popupItemHeight = 28;
+  int popupMaxVisibleItems = 8;
+  int popupPadding = 4;
+  int popupMinWidth = 0; ///< 0 keeps the popup at least as wide as its control.
+
+  int onChangeCallbackId = -1;
+  int onOpenCallbackId = -1;
+  int onCloseCallbackId = -1;
+  int onCancelCallbackId = -1;
+};
+
+/// Combo box element options.
+struct ComboBoxOptions : public ElementOptions {
+  std::wstring text;
+  std::wstring value;
+  bool hasValue = false;
+  std::wstring placeholder;
+  std::vector<DropDownOption> options;
+  bool hasOptions = false;
+  int selectedIndex = -1;
+
+  bool editable = true;
+  bool showChevron = true;
+  bool openOnType = false;
+  bool filterOnType = false;
+  bool autoComplete = false;
+  bool disabled = false;
+  bool rightToLeft = false;
+
+  COLORREF backgroundColor = RGB(45, 45, 54);
+  BYTE backgroundAlpha = 255;
+  float borderWidth = 1.0f;
+  COLORREF borderColor = RGB(63, 63, 70);
+  BYTE borderAlpha = 255;
+  float borderRadius = 6.0f;
+  float paddingLeft = 10.0f;
+  float paddingRight = 6.0f;
+
+  COLORREF chevronColor = RGB(200, 200, 208);
+  BYTE chevronAlpha = 255;
+  COLORREF chevronHoverColor = RGB(255, 255, 255);
+  BYTE chevronHoverAlpha = 255;
+  float chevronSize = 5.0f;
+  float chevronAreaWidth = 26.0f;
+  float chevronGap = 4.0f;
+
+  std::wstring fontFace = L"Segoe UI";
+  int fontSize = 13;
+  int fontWeight = 400;
+  COLORREF fontColor = RGB(228, 228, 231);
+  BYTE fontAlpha = 255;
+  COLORREF placeholderColor = RGB(140, 140, 150);
+  BYTE placeholderAlpha = 255;
+
+  COLORREF hoverBorderColor = RGB(90, 90, 104);
+  BYTE hoverBorderAlpha = 255;
+  COLORREF openBorderColor = RGB(59, 130, 246);
+  BYTE openBorderAlpha = 255;
+  COLORREF borderFocusColor = RGB(59, 130, 246);
+  BYTE borderFocusAlpha = 255;
+  COLORREF disabledBackgroundColor = RGB(40, 40, 48);
+  BYTE disabledBackgroundAlpha = 255;
+  COLORREF disabledBorderColor = RGB(60, 60, 68);
+  BYTE disabledBorderAlpha = 255;
+  COLORREF disabledTextColor = RGB(115, 115, 125);
+  BYTE disabledTextAlpha = 255;
+
+  COLORREF popupBackground = RGB(36, 36, 44);
+  BYTE popupBackgroundAlpha = 255;
+  COLORREF popupBorderColor = RGB(63, 63, 70);
+  BYTE popupBorderAlpha = 255;
+  COLORREF popupHoverColor = RGB(52, 52, 64);
+  BYTE popupHoverAlpha = 255;
+  COLORREF popupSelectedColor = RGB(59, 130, 246);
+  BYTE popupSelectedAlpha = 255;
+  COLORREF popupTextColor = RGB(228, 228, 231);
+  BYTE popupTextAlpha = 255;
+  int popupItemHeight = 28;
+  int popupMaxVisibleItems = 8;
+  int popupPadding = 4;
+  int popupMinWidth = 0;
+
+  int onChangeCallbackId = -1;
+  int onSelectCallbackId = -1;
+  int onTextChangeCallbackId = -1;
+  int onOpenCallbackId = -1;
+  int onCloseCallbackId = -1;
+  int onEnterCallbackId = -1;
 };
 
 /// Bar gauge element options.
@@ -910,5 +1172,7 @@ struct WidgetWindowOptions {
   bool hasZPos = false;
   std::wstring scriptPath;
   bool hasScriptPath = false;
+  std::vector<WidgetSetting> settings;
+  bool hasSettings = false;
 };
 } // namespace novadesk::scripting::quickjs::parser

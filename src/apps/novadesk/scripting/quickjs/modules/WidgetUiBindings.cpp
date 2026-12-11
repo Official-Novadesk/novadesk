@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "../../domain/Widget.h"
+#include "../../domain/SettingsPanel.h"
 #include "../../render/BarElement.h"
 #include "../../render/BitmapElement.h"
 #include "../../render/HistogramElement.h"
@@ -33,6 +34,7 @@
 #include "../../render/ElementLayoutBox.h"
 #include "../../render/InputBoxElement.h"
 #include "../../render/ColorPickerElement.h"
+#include "../../render/ComboBoxElement.h"
 #include "../../shared/FileUtils.h"
 #include "../../shared/Logging.h"
 #include "../../shared/PathUtils.h"
@@ -371,6 +373,86 @@ JSValue JsWidgetAddColorPicker(JSContext *ctx, JSValueConst thisVal, int argc,
   return JS_UNDEFINED;
 }
 
+JSValue JsWidgetAddToggleSwitch(JSContext *ctx, JSValueConst thisVal, int argc,
+                                JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1 || !JS_IsObject(argv[0]))
+    return ThrowTypeError(ctx, "addToggleSwitch", "expected options object");
+  PropertyParser::ToggleSwitchOptions options;
+  PropertyParser::ParseToggleSwitchOptions(
+      ctx, argv[0], options,
+      PathUtils::GetScriptBaseDir(widget->GetOptions().scriptPath,
+                                  JSEngine::GetEntryScriptDir()));
+  widget->AddToggleSwitch(options);
+  return JS_UNDEFINED;
+}
+
+JSValue JsWidgetAddCheckBox(JSContext *ctx, JSValueConst thisVal, int argc,
+                            JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1 || !JS_IsObject(argv[0]))
+    return ThrowTypeError(ctx, "addCheckBox", "expected options object");
+  PropertyParser::CheckBoxOptions options;
+  PropertyParser::ParseCheckBoxOptions(
+      ctx, argv[0], options,
+      PathUtils::GetScriptBaseDir(widget->GetOptions().scriptPath,
+                                  JSEngine::GetEntryScriptDir()));
+  widget->AddCheckBox(options);
+  return JS_UNDEFINED;
+}
+
+JSValue JsWidgetAddSlider(JSContext *ctx, JSValueConst thisVal, int argc,
+                          JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1 || !JS_IsObject(argv[0]))
+    return ThrowTypeError(ctx, "addSlider", "expected options object");
+  PropertyParser::SliderOptions options;
+  PropertyParser::ParseSliderOptions(
+      ctx, argv[0], options,
+      PathUtils::GetScriptBaseDir(widget->GetOptions().scriptPath,
+                                  JSEngine::GetEntryScriptDir()));
+  widget->AddSlider(options);
+  return JS_UNDEFINED;
+}
+
+JSValue JsWidgetAddDropDown(JSContext *ctx, JSValueConst thisVal, int argc,
+                            JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1 || !JS_IsObject(argv[0]))
+    return ThrowTypeError(ctx, "addDropDown", "expected options object");
+  PropertyParser::DropDownOptions options;
+  PropertyParser::ParseDropDownOptions(
+      ctx, argv[0], options,
+      PathUtils::GetScriptBaseDir(widget->GetOptions().scriptPath,
+                                  JSEngine::GetEntryScriptDir()));
+  widget->AddDropDown(options);
+  return JS_UNDEFINED;
+}
+
+JSValue JsWidgetAddComboBox(JSContext *ctx, JSValueConst thisVal, int argc,
+                            JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1 || !JS_IsObject(argv[0]))
+    return ThrowTypeError(ctx, "addComboBox", "expected options object");
+  PropertyParser::ComboBoxOptions options;
+  PropertyParser::ParseComboBoxOptions(
+      ctx, argv[0], options,
+      PathUtils::GetScriptBaseDir(widget->GetOptions().scriptPath,
+                                  JSEngine::GetEntryScriptDir()));
+  widget->AddComboBox(options);
+  return JS_UNDEFINED;
+}
+
 JSValue JsWidgetAddBar(JSContext *ctx, JSValueConst thisVal, int argc,
                        JSValueConst *argv) {
   Widget *widget = GetAnyWidget(ctx, thisVal);
@@ -575,6 +657,16 @@ static JSValue CallAddByType(JSContext *ctx, Widget *widget,
     return JsWidgetAddInputBox(ctx, thisVal, 1, argvLocal);
   if (type == L"colorpicker")
     return JsWidgetAddColorPicker(ctx, thisVal, 1, argvLocal);
+  if (type == L"toggleswitch")
+    return JsWidgetAddToggleSwitch(ctx, thisVal, 1, argvLocal);
+  if (type == L"checkbox")
+    return JsWidgetAddCheckBox(ctx, thisVal, 1, argvLocal);
+  if (type == L"slider")
+    return JsWidgetAddSlider(ctx, thisVal, 1, argvLocal);
+  if (type == L"dropdown")
+    return JsWidgetAddDropDown(ctx, thisVal, 1, argvLocal);
+  if (type == L"combobox")
+    return JsWidgetAddComboBox(ctx, thisVal, 1, argvLocal);
   if (type == L"bitmap")
     return JsWidgetAddBitmap(ctx, thisVal, 1, argvLocal);
   if (type == L"rotator")
@@ -1226,6 +1318,28 @@ JSValue JsWidgetSetElementProperties(JSContext *ctx, JSValueConst thisVal,
     PropertyParser::PreFillAreaGraphOptions(options, graph);
     PropertyParser::ParseAreaGraphOptions(ctx, argv[1], options, baseDir);
     PropertyParser::ApplyAreaGraphOptions(graph, options);
+  } else if (auto *combo = dynamic_cast<ComboBoxElement *>(element)) {
+    PropertyParser::ComboBoxOptions options;
+    PropertyParser::PreFillComboBoxOptions(options, combo);
+    PropertyParser::ParseComboBoxOptions(ctx, argv[1], options, baseDir);
+    PropertyParser::ApplyComboBoxOptions(combo, options);
+
+    if (options.hasOptions && widget->IsComboBoxOpen(combo)) {
+      widget->RefreshOptionList(combo);
+    }
+
+    if (JS_IsObject(argv[1])) {
+      JSValue openVal = JS_GetPropertyStr(ctx, argv[1], "isOpen");
+      if (JS_IsUndefined(openVal))
+        openVal = JS_GetPropertyStr(ctx, argv[1], "open");
+      if (!JS_IsUndefined(openVal)) {
+        if (JS_ToBool(ctx, openVal) == 1)
+          widget->OpenComboBox(combo);
+        else if (widget->IsComboBoxOpen(combo))
+          widget->CloseComboBox();
+      }
+      JS_FreeValue(ctx, openVal);
+    }
   } else if (auto *input = dynamic_cast<InputBoxElement *>(element)) {
     PropertyParser::InputBoxOptions options;
     PropertyParser::PreFillInputBoxOptions(options, input);
@@ -1265,6 +1379,180 @@ JSValue JsWidgetSetElementProperties(JSContext *ctx, JSValueConst thisVal,
           widget->CloseColorPicker();
       }
       JS_FreeValue(ctx, openVal);
+    }
+  } else if (auto *sw = dynamic_cast<ToggleSwitchElement *>(element)) {
+    PropertyParser::ToggleSwitchOptions options;
+    PropertyParser::PreFillToggleSwitchOptions(options, sw);
+    PropertyParser::ParseToggleSwitchOptions(ctx, argv[1], options, baseDir);
+    const bool wasChecked = sw->IsChecked();
+    PropertyParser::ApplyToggleSwitchOptions(sw, options);
+    if (sw->IsChecked() != wasChecked)
+      options.checked = wasChecked;
+    if (JS_IsObject(argv[1])) {
+      JSValue checkedVal = JS_GetPropertyStr(ctx, argv[1], "checked");
+      if (!JS_IsUndefined(checkedVal))
+        sw->SetChecked(JS_ToBool(ctx, checkedVal) == 1);
+      JS_FreeValue(ctx, checkedVal);
+    }
+    // Fire onChange only for a change actually requested through this call;
+    // re-applying the current state stays silent.
+    if (options.onChangeCallbackId != -1 && sw->IsChecked() != options.checked) {
+      JSEngine::CallEventCallbackWithText(
+          options.onChangeCallbackId, widget,
+          sw->IsChecked() ? L"true" : L"false");
+    }
+  } else if (auto *cb = dynamic_cast<CheckBoxElement *>(element)) {
+    PropertyParser::CheckBoxOptions options;
+    PropertyParser::PreFillCheckBoxOptions(options, cb);
+    PropertyParser::ParseCheckBoxOptions(ctx, argv[1], options, baseDir);
+    const CheckBoxElement::State wasState = cb->GetState();
+    PropertyParser::ApplyCheckBoxOptions(cb, options);
+    if (cb->GetState() != wasState) {
+      options.checked = wasState != CheckBoxElement::State::Unchecked;
+      options.indeterminate = wasState == CheckBoxElement::State::Indeterminate;
+    }
+    if (JS_IsObject(argv[1])) {
+      JSValue checkedVal = JS_GetPropertyStr(ctx, argv[1], "checked");
+      if (!JS_IsUndefined(checkedVal) && !JS_IsNull(checkedVal)) {
+        CheckBoxElement::State wanted = CheckBoxElement::State::Unchecked;
+        if (JS_IsString(checkedVal)) {
+          const char *s = JS_ToCString(ctx, checkedVal);
+          if (s) {
+            const std::string sstr(s);
+            JS_FreeCString(ctx, s);
+            if (sstr == "indeterminate")
+              wanted = CheckBoxElement::State::Indeterminate;
+            else if (sstr != "false" && sstr != "0")
+              wanted = CheckBoxElement::State::Checked;
+          }
+        } else if (JS_ToBool(ctx, checkedVal) == 1) {
+          wanted = CheckBoxElement::State::Checked;
+        }
+        cb->SetState(wanted);
+      }
+      JS_FreeValue(ctx, checkedVal);
+    }
+    // Fire onChange only for a change actually requested through this call;
+    // re-applying the current state stays silent.
+    if (options.onChangeCallbackId != -1 && cb->GetState() != wasState) {
+      std::wstring value = L"false";
+      if (cb->GetState() == CheckBoxElement::State::Checked)
+        value = L"true";
+      else if (cb->GetState() == CheckBoxElement::State::Indeterminate)
+        value = L"indeterminate";
+      JSEngine::CallEventCallbackWithText(options.onChangeCallbackId, widget,
+                                          value);
+    }
+  } else if (auto *sl = dynamic_cast<SliderElement *>(element)) {
+    PropertyParser::SliderOptions options;
+    PropertyParser::PreFillSliderOptions(options, sl);
+    PropertyParser::ParseSliderOptions(ctx, argv[1], options, baseDir);
+    const double wasValue = sl->GetValue();
+    bool hasExplicitValue = false;
+    double requestedValue = wasValue;
+    if (JS_IsObject(argv[1])) {
+      JSValue valueVal = JS_GetPropertyStr(ctx, argv[1], "value");
+      if (!JS_IsUndefined(valueVal) && !JS_IsNull(valueVal)) {
+        if (JS_ToFloat64(ctx, &requestedValue, valueVal) != 0) {
+          JS_FreeValue(ctx, valueVal);
+          JS_FreeValue(ctx, JS_ThrowTypeError(ctx, "value must be a number"));
+          return JS_EXCEPTION;
+        }
+        hasExplicitValue = true;
+      }
+      JS_FreeValue(ctx, valueVal);
+    }
+    // Apply commits the parsed range first, then move the thumb so clamping
+    // and snapping use the new range.
+    PropertyParser::ApplySliderOptions(sl, options);
+    if (hasExplicitValue)
+      sl->SetValue(requestedValue);
+    // Fire onChange only for a change actually requested through this call;
+    // re-applying the current value stays silent.
+    if (options.onChangeCallbackId != -1 && sl->GetValue() != wasValue) {
+      JSEngine::CallEventCallbackWithText(
+          options.onChangeCallbackId, widget,
+          Utils::ToWString(SliderElement::FormatValue(sl->GetValue())));
+    }
+  } else if (auto *dd = dynamic_cast<DropDownElement *>(element)) {
+    PropertyParser::DropDownOptions options;
+    PropertyParser::PreFillDropDownOptions(options, dd);
+    PropertyParser::ParseDropDownOptions(ctx, argv[1], options, baseDir);
+    const int wasIndex = dd->GetSelectedIndex();
+
+    // Read the choice keys raw: an explicit selectedIndex outranks a pre-filled
+    // selectedValue, and both must survive a parse of an unrelated property.
+    bool hasExplicitIndex = false;
+    int requestedIndex = wasIndex;
+    bool hasExplicitValue = false;
+    std::wstring requestedValue;
+    if (JS_IsObject(argv[1])) {
+      JSValue indexVal = JS_GetPropertyStr(ctx, argv[1], "selectedIndex");
+      if (!JS_IsUndefined(indexVal) && !JS_IsNull(indexVal)) {
+        int32_t v = 0;
+        if (JS_ToInt32(ctx, &v, indexVal) != 0) {
+          JS_FreeValue(ctx, indexVal);
+          JS_FreeValue(ctx, JS_ThrowTypeError(ctx,
+                                              "selectedIndex must be a number"));
+          return JS_EXCEPTION;
+        }
+        requestedIndex = v;
+        hasExplicitIndex = true;
+      }
+      JS_FreeValue(ctx, indexVal);
+
+      JSValue valueVal = JS_GetPropertyStr(ctx, argv[1], "selectedValue");
+      if (JS_IsString(valueVal)) {
+        const char *s = JS_ToCString(ctx, valueVal);
+        if (s) {
+          requestedValue = Utils::ToWString(s);
+          JS_FreeCString(ctx, s);
+        }
+        hasExplicitValue = true;
+      }
+      JS_FreeValue(ctx, valueVal);
+    }
+
+    // Apply commits the option list first, so an index or value written in the
+    // same call resolves against the new choices.
+    PropertyParser::ApplyDropDownOptions(dd, options);
+    int wanted = dd->GetSelectedIndex();
+    if (hasExplicitValue) {
+      const int byValue = dd->IndexForValue(requestedValue);
+      if (byValue >= 0)
+        wanted = byValue;
+    }
+    if (hasExplicitIndex)
+      wanted = requestedIndex;
+    if (wanted != dd->GetSelectedIndex()) {
+      dd->SetSelectedIndex(wanted);
+      // A scripted choice behind an open menu should reveal its row; the cursor
+      // itself belongs to the pointer or the popup's own keys.
+      widget->SyncDropDownScrollTop(dd, wanted);
+    }
+
+    if (options.hasOptions && widget->IsDropDownOpen(dd)) {
+      widget->RefreshOptionList(dd);
+    }
+
+    if (JS_IsObject(argv[1])) {
+      JSValue openVal = JS_GetPropertyStr(ctx, argv[1], "isOpen");
+      if (JS_IsUndefined(openVal))
+        openVal = JS_GetPropertyStr(ctx, argv[1], "open");
+      if (!JS_IsUndefined(openVal)) {
+        if (JS_ToBool(ctx, openVal) == 1)
+          widget->OpenDropDown(dd);
+        else if (widget->IsDropDownOpen(dd))
+          widget->CloseDropDown();
+      }
+      JS_FreeValue(ctx, openVal);
+    }
+
+    // Fire onChange only for a change actually requested through this call;
+    // re-applying the current selection stays silent.
+    if (options.onChangeCallbackId != -1 && dd->GetSelectedIndex() != wasIndex) {
+      JSEngine::CallEventCallbackWithText(options.onChangeCallbackId, widget,
+                                          dd->SelectedValue());
     }
   }
 
@@ -1532,14 +1820,20 @@ JSValue GetElementPropertyValue(JSContext *ctx, Widget *widget,
       case IsOpen:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element))
           return JS_NewBool(ctx, widget->IsColorPickerOpen(picker) ? 1 : 0);
+        if (auto *dd = dynamic_cast<DropDownElement *>(element))
+          return JS_NewBool(ctx, widget->IsDropDownOpen(dd) ? 1 : 0);
         break;
       case BorderRadius:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element))
           return JS_NewFloat64(ctx, picker->m_BorderRadius);
+        if (auto *dd = dynamic_cast<DropDownElement *>(element))
+          return JS_NewFloat64(ctx, dd->m_BorderRadius);
         break;
       case BorderWidth:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element))
           return JS_NewFloat64(ctx, picker->m_BorderWidth);
+        if (auto *dd = dynamic_cast<DropDownElement *>(element))
+          return JS_NewFloat64(ctx, dd->m_BorderWidth);
         break;
       case BorderColor:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element)) {
@@ -1547,10 +1841,17 @@ JSValue GetElementPropertyValue(JSContext *ctx, Widget *widget,
                                                          picker->m_BorderAlpha);
           return JS_NewString(ctx, Utils::ToString(s).c_str());
         }
+        if (auto *dd = dynamic_cast<DropDownElement *>(element)) {
+          const std::wstring s = ColorUtil::ToRGBAString(dd->m_BorderColor,
+                                                        dd->m_BorderAlpha);
+          return JS_NewString(ctx, Utils::ToString(s).c_str());
+        }
         break;
       case Opacity:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element))
           return JS_NewFloat64(ctx, picker->m_Opacity);
+        if (auto *dd = dynamic_cast<DropDownElement *>(element))
+          return JS_NewFloat64(ctx, dd->m_DropdownOpacity);
         break;
       case Shape:
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element))
@@ -1561,6 +1862,11 @@ JSValue GetElementPropertyValue(JSContext *ctx, Widget *widget,
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element)) {
           const std::wstring s = ColorUtil::ToRGBAString(
               picker->m_PopupBackground, picker->m_PopupBackgroundAlpha);
+          return JS_NewString(ctx, Utils::ToString(s).c_str());
+        }
+        if (auto *dd = dynamic_cast<DropDownElement *>(element)) {
+          const std::wstring s = ColorUtil::ToRGBAString(
+              dd->m_PopupBackground, dd->m_PopupBackgroundAlpha);
           return JS_NewString(ctx, Utils::ToString(s).c_str());
         }
         break;
@@ -1575,6 +1881,11 @@ JSValue GetElementPropertyValue(JSContext *ctx, Widget *widget,
         if (auto *picker = dynamic_cast<ColorPickerElement *>(element)) {
           const std::wstring s = ColorUtil::ToRGBAString(
               picker->m_PopupBorderColor, picker->m_PopupBorderAlpha);
+          return JS_NewString(ctx, Utils::ToString(s).c_str());
+        }
+        if (auto *dd = dynamic_cast<DropDownElement *>(element)) {
+          const std::wstring s = ColorUtil::ToRGBAString(
+              dd->m_PopupBorderColor, dd->m_PopupBorderAlpha);
           return JS_NewString(ctx, Utils::ToString(s).c_str());
         }
         break;
@@ -2711,6 +3022,370 @@ JSValue GetElementPropertyValue(JSContext *ctx, Widget *widget,
                      .c_str());
       return JS_UNDEFINED;
     }
+  } else if (element->GetType() == ELEMENT_TOGGLE_SWITCH) {
+    auto *sw = static_cast<ToggleSwitchElement *>(element);
+
+    if (prop == "checked" || prop == "value" || prop == "isOn")
+      return JS_NewBool(ctx, sw->IsChecked() ? 1 : 0);
+    if (prop == "disabled")
+      return JS_NewBool(ctx, sw->m_Disabled ? 1 : 0);
+    if (prop == "onColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sw->m_OnColor,
+                                                       sw->m_OnAlpha))
+                   .c_str());
+    if (prop == "offColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sw->m_OffColor,
+                                                       sw->m_OffAlpha))
+                   .c_str());
+    if (prop == "knobColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sw->m_KnobColor,
+                                                       sw->m_KnobAlpha))
+                   .c_str());
+    if (prop == "borderWidth")
+      return JS_NewInt32(ctx, sw->m_BorderWidth);
+    if (prop == "borderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sw->m_BorderColor,
+                                                       sw->m_BorderAlpha))
+                   .c_str());
+    if (prop == "borderRadius")
+      return JS_NewInt32(ctx, sw->m_BorderRadius);
+    if (prop == "knobBorderWidth")
+      return JS_NewInt32(ctx, sw->m_KnobBorderWidth);
+    if (prop == "knobBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(
+                   ColorUtil::ToRGBAString(sw->m_KnobBorderColor,
+                                           sw->m_KnobBorderAlpha))
+                   .c_str());
+    if (prop == "knobSize")
+      return JS_NewInt32(ctx, sw->m_KnobSize);
+    if (prop == "knobPadding")
+      return JS_NewInt32(ctx, sw->m_KnobPadding);
+    if (prop == "opacity")
+      return JS_NewFloat64(ctx, sw->m_Opacity);
+    if (prop == "disabledTrackColor")
+      return JS_NewString(
+          ctx, Utils::ToString(
+                   ColorUtil::ToRGBAString(sw->m_DisabledTrackColor,
+                                           sw->m_DisabledTrackAlpha))
+                   .c_str());
+    if (prop == "disabledKnobColor")
+      return JS_NewString(
+          ctx, Utils::ToString(
+                   ColorUtil::ToRGBAString(sw->m_DisabledKnobColor,
+                                           sw->m_DisabledKnobAlpha))
+                   .c_str());
+    if (prop == "hoverTrackColor") {
+      if (!sw->m_HasHoverTrackColor)
+        return JS_UNDEFINED;
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sw->m_HoverTrackColor,
+                                                       sw->m_HoverTrackAlpha))
+                   .c_str());
+    }
+  } else if (element->GetType() == ELEMENT_CHECK_BOX) {
+    auto *cb = static_cast<CheckBoxElement *>(element);
+
+    if (prop == "checked" || prop == "value" || prop == "isOn")
+      return JS_NewBool(ctx, cb->IsChecked() ? 1 : 0);
+    if (prop == "state") {
+      const char *s =
+          cb->GetState() == CheckBoxElement::State::Checked
+              ? "checked"
+              : (cb->GetState() == CheckBoxElement::State::Indeterminate
+                     ? "indeterminate"
+                     : "unchecked");
+      return JS_NewString(ctx, s);
+    }
+    if (prop == "triState")
+      return JS_NewBool(ctx, cb->m_TriState ? 1 : 0);
+    if (prop == "disabled")
+      return JS_NewBool(ctx, cb->m_Disabled ? 1 : 0);
+    if (prop == "boxSize")
+      return JS_NewFloat64(ctx, cb->m_BoxSize);
+    if (prop == "uncheckedBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   cb->m_UncheckedBorderColor, cb->m_UncheckedBorderAlpha))
+                   .c_str());
+    if (prop == "uncheckedBorderWidth")
+      return JS_NewFloat64(ctx, cb->m_UncheckedBorderWidth);
+    if (prop == "checkedColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(cb->m_CheckedColor,
+                                                      cb->m_CheckedAlpha))
+                   .c_str());
+    if (prop == "boxOpacity")
+      return JS_NewFloat64(ctx, cb->m_BoxOpacity);
+    if (prop == "checkColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(cb->m_CheckColor,
+                                                      cb->m_CheckAlpha))
+                   .c_str());
+    if (prop == "checkThickness")
+      return JS_NewFloat64(ctx, cb->m_CheckThickness);
+    if (prop == "disabledBoxColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   cb->m_DisabledBoxColor, cb->m_DisabledBoxAlpha))
+                   .c_str());
+    if (prop == "disabledCheckColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   cb->m_DisabledCheckColor, cb->m_DisabledCheckAlpha))
+                   .c_str());
+    if (prop == "hoverBorderColor") {
+      if (!cb->m_HasHoverBorderColor)
+        return JS_UNDEFINED;
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   cb->m_HoverBorderColor, cb->m_HoverBorderAlpha))
+                   .c_str());
+    }
+  } else if (element->GetType() == ELEMENT_SLIDER) {
+    auto *sl = static_cast<SliderElement *>(element);
+
+    if (prop == "value")
+      return JS_NewFloat64(ctx, sl->GetValue());
+    if (prop == "minValue")
+      return JS_NewFloat64(ctx, sl->m_MinValue);
+    if (prop == "maxValue")
+      return JS_NewFloat64(ctx, sl->m_MaxValue);
+    if (prop == "step")
+      return JS_NewFloat64(ctx, sl->m_Step);
+    if (prop == "direction" || prop == "orientation")
+      return JS_NewString(ctx, sl->IsVertical() ? "column" : "row");
+    if (prop == "dragging")
+      return JS_NewBool(ctx, sl->IsDragging() ? 1 : 0);
+    if (prop == "disabled")
+      return JS_NewBool(ctx, sl->m_Disabled ? 1 : 0);
+    if (prop == "trackThickness")
+      return JS_NewFloat64(ctx, sl->m_TrackThickness);
+    if (prop == "trackBorderRadius")
+      return JS_NewFloat64(ctx, sl->m_TrackBorderRadius);
+    if (prop == "trackColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sl->m_TrackColor,
+                                                      sl->m_TrackAlpha))
+                   .c_str());
+    if (prop == "fillColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sl->m_FillColor,
+                                                      sl->m_FillAlpha))
+                   .c_str());
+    if (prop == "sliderOpacity")
+      return JS_NewFloat64(ctx, sl->m_SliderOpacity);
+    if (prop == "thumbSize")
+      return JS_NewFloat64(ctx, sl->m_ThumbSize);
+    if (prop == "thumbColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(sl->m_ThumbColor,
+                                                      sl->m_ThumbAlpha))
+                   .c_str());
+    if (prop == "thumbBorderWidth")
+      return JS_NewFloat64(ctx, sl->m_ThumbBorderWidth);
+    if (prop == "thumbBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_ThumbBorderColor, sl->m_ThumbBorderAlpha))
+                   .c_str());
+    if (prop == "hoverThumbColor") {
+      if (!sl->m_HasHoverThumbColor)
+        return JS_UNDEFINED;
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_HoverThumbColor, sl->m_HoverThumbAlpha))
+                   .c_str());
+    }
+    if (prop == "pressedThumbColor") {
+      if (!sl->m_HasPressedThumbColor)
+        return JS_UNDEFINED;
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_PressedThumbColor, sl->m_PressedThumbAlpha))
+                   .c_str());
+    }
+    if (prop == "disabledTrackColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_DisabledTrackColor, sl->m_DisabledTrackAlpha))
+                   .c_str());
+    if (prop == "disabledFillColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_DisabledFillColor, sl->m_DisabledFillAlpha))
+                   .c_str());
+    if (prop == "disabledThumbColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   sl->m_DisabledThumbColor, sl->m_DisabledThumbAlpha))
+                   .c_str());
+    } else if (element->GetType() == ELEMENT_COMBOBOX) {
+    auto *combo = static_cast<ComboBoxElement *>(element);
+    if (prop == "selectedIndex")
+      return JS_NewInt32(ctx, combo->GetSelectedIndex());
+    if (prop == "selectedValue" || prop == "value")
+      return JS_NewString(ctx, Utils::ToString(combo->SelectedValue()).c_str());
+    if (prop == "selectedLabel")
+      return JS_NewString(ctx, Utils::ToString(combo->SelectedLabel()).c_str());
+    if (prop == "text")
+      return JS_NewString(ctx, Utils::ToString(combo->GetText()).c_str());
+    if (prop == "optionCount")
+      return JS_NewInt32(ctx, combo->OptionCount());
+    if (prop == "options") {
+      JSValue arr = JS_NewArray(ctx);
+      const auto &opts = combo->Options();
+      for (uint32_t i = 0; i < static_cast<uint32_t>(opts.size()); ++i) {
+        JSValue item = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, item, "label",
+                          JS_NewString(ctx, Utils::ToString(opts[i].label).c_str()));
+        JS_SetPropertyStr(ctx, item, "value",
+                          JS_NewString(ctx, Utils::ToString(opts[i].value).c_str()));
+        JS_SetPropertyUint32(ctx, arr, i, item);
+      }
+      return arr;
+    }
+    if (prop == "placeholder")
+      return JS_NewString(ctx, Utils::ToString(combo->GetPlaceholder()).c_str());
+    if (prop == "editable")
+      return JS_NewBool(ctx, combo->m_Editable ? 1 : 0);
+    if (prop == "showChevron")
+      return JS_NewBool(ctx, combo->m_ShowChevron ? 1 : 0);
+    if (prop == "openOnType")
+      return JS_NewBool(ctx, combo->m_OpenOnType ? 1 : 0);
+    if (prop == "filterOnType")
+      return JS_NewBool(ctx, combo->m_FilterOnType ? 1 : 0);
+    if (prop == "autoComplete")
+      return JS_NewBool(ctx, combo->m_AutoComplete ? 1 : 0);
+    if (prop == "disabled")
+      return JS_NewBool(ctx, combo->m_Disabled ? 1 : 0);
+    if (prop == "isOpen")
+      return JS_NewBool(ctx, widget->IsComboBoxOpen(combo) ? 1 : 0);
+    if (prop == "focused")
+      return JS_NewBool(ctx, combo->IsFocused() ? 1 : 0);
+  } else if (element->GetType() == ELEMENT_DROPDOWN) {
+    auto *dd = static_cast<DropDownElement *>(element);
+
+    if (prop == "selectedIndex")
+      return JS_NewInt32(ctx, dd->GetSelectedIndex());
+    if (prop == "selectedValue")
+      return JS_NewString(ctx, Utils::ToString(dd->SelectedValue()).c_str());
+    if (prop == "selectedLabel")
+      return JS_NewString(ctx, Utils::ToString(dd->SelectedLabel()).c_str());
+    if (prop == "optionCount")
+      return JS_NewInt32(ctx, dd->OptionCount());
+    if (prop == "options") {
+      JSValue arr = JS_NewArray(ctx);
+      const auto &opts = dd->Options();
+      for (uint32_t i = 0; i < static_cast<uint32_t>(opts.size()); ++i) {
+        JSValue item = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, item, "label",
+                          JS_NewString(ctx, Utils::ToString(opts[i].label)
+                                                 .c_str()));
+        JS_SetPropertyStr(ctx, item, "value",
+                          JS_NewString(ctx, Utils::ToString(opts[i].value)
+                                                 .c_str()));
+        JS_SetPropertyUint32(ctx, arr, i, item);
+      }
+      return arr;
+    }
+    if (prop == "placeholder")
+      return JS_NewString(ctx, Utils::ToString(dd->m_Placeholder).c_str());
+    if (prop == "maxDisplayLength")
+      return JS_NewInt32(ctx, static_cast<int32_t>(dd->m_MaxDisplayLength));
+    if (prop == "disabled")
+      return JS_NewBool(ctx, dd->m_Disabled ? 1 : 0);
+    if (prop == "isOpen")
+      return JS_NewBool(ctx, widget->IsDropDownOpen(dd) ? 1 : 0);
+    if (prop == "paddingLeft")
+      return JS_NewFloat64(ctx, dd->m_PaddingLeft);
+    if (prop == "paddingRight")
+      return JS_NewFloat64(ctx, dd->m_PaddingRight);
+    if (prop == "backgroundColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_BackgroundColor,
+                                                       dd->m_BackgroundAlpha))
+                   .c_str());
+    if (prop == "chevronColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_ChevronColor,
+                                                       dd->m_ChevronAlpha))
+                   .c_str());
+    if (prop == "chevronSize")
+      return JS_NewFloat64(ctx, dd->m_ChevronSize);
+    if (prop == "chevronGap")
+      return JS_NewFloat64(ctx, dd->m_ChevronGap);
+    if (prop == "fontFace")
+      return JS_NewString(ctx, Utils::ToString(dd->m_FontFace).c_str());
+    if (prop == "fontSize")
+      return JS_NewInt32(ctx, dd->m_FontSize);
+    if (prop == "fontWeight")
+      return JS_NewInt32(ctx, dd->m_FontWeight);
+    if (prop == "fontColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_FontColor,
+                                                       dd->m_FontAlpha))
+                   .c_str());
+    if (prop == "placeholderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_PlaceholderColor, dd->m_PlaceholderAlpha))
+                   .c_str());
+    if (prop == "hoverBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_HoverBorderColor,
+                                                       dd->m_HoverBorderAlpha))
+                   .c_str());
+    if (prop == "openBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_OpenBorderColor,
+                                                       dd->m_OpenBorderAlpha))
+                   .c_str());
+    if (prop == "disabledBackgroundColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_DisabledBackgroundColor, dd->m_DisabledBackgroundAlpha))
+                   .c_str());
+    if (prop == "disabledBorderColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_DisabledBorderColor, dd->m_DisabledBorderAlpha))
+                   .c_str());
+    if (prop == "disabledTextColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_DisabledTextColor, dd->m_DisabledTextAlpha))
+                   .c_str());
+    if (prop == "popupHoverColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_PopupHoverColor, dd->m_PopupHoverAlpha))
+                   .c_str());
+    if (prop == "popupSelectedColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(
+                   dd->m_PopupSelectedColor, dd->m_PopupSelectedAlpha))
+                   .c_str());
+    if (prop == "popupTextColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_PopupTextColor,
+                                                       dd->m_PopupTextAlpha))
+                   .c_str());
+    if (prop == "popupCheckColor")
+      return JS_NewString(
+          ctx, Utils::ToString(ColorUtil::ToRGBAString(dd->m_PopupCheckColor,
+                                                       dd->m_PopupCheckAlpha))
+                   .c_str());
+    if (prop == "popupItemHeight")
+      return JS_NewInt32(ctx, dd->m_PopupItemHeight);
+    if (prop == "popupMaxVisibleItems")
+      return JS_NewInt32(ctx, dd->m_PopupMaxVisibleItems);
+    if (prop == "popupPadding")
+      return JS_NewInt32(ctx, dd->m_PopupPadding);
   }
 
   return JS_UNDEFINED;
@@ -2851,6 +3526,562 @@ JSValue JsWidgetGetColorPickerColor(JSContext *ctx, JSValueConst thisVal,
   swprintf_s(value, L"#%02X%02X%02X", GetRValue(color), GetGValue(color),
              GetBValue(color));
   return JS_NewString(ctx, Utils::ToString(value).c_str());
+}
+
+static ToggleSwitchElement *FindToggleSwitch(JSContext *ctx, Widget *widget,
+                                             JSValueConst idVal) {
+  const char *idUtf8 = JS_ToCString(ctx, idVal);
+  if (!idUtf8)
+    return nullptr;
+  std::wstring id = Utils::ToWString(idUtf8);
+  JS_FreeCString(ctx, idUtf8);
+  return dynamic_cast<ToggleSwitchElement *>(widget->FindElementById(id));
+}
+
+JSValue JsWidgetSetToggleSwitchChecked(JSContext *ctx, JSValueConst thisVal,
+                                       int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setToggleSwitchChecked", "expected (id, checked)");
+  auto *sw = FindToggleSwitch(ctx, widget, argv[0]);
+  if (!sw)
+    return JS_NewBool(ctx, 0);
+  bool checked = JS_ToBool(ctx, argv[1]) == 1;
+  if (sw->IsChecked() != checked) {
+    sw->SetChecked(checked);
+    if (sw->m_OnChangeCallbackId != -1)
+      JSEngine::CallEventCallbackWithText(sw->m_OnChangeCallbackId, widget,
+                                          checked ? L"true" : L"false");
+    else if (widget->GetInputSink())
+      widget->GetInputSink()->OnElementMouseUp(widget, sw, 0, 0);
+  }
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetToggleSwitchChecked(JSContext *ctx, JSValueConst thisVal,
+                                       int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getToggleSwitchChecked", "expected (id)");
+  auto *sw = FindToggleSwitch(ctx, widget, argv[0]);
+  if (!sw)
+    return JS_NewBool(ctx, 0);
+  return JS_NewBool(ctx, sw->IsChecked() ? 1 : 0);
+}
+
+JSValue JsWidgetToggleToggleSwitch(JSContext *ctx, JSValueConst thisVal,
+                                   int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "toggleToggleSwitch", "expected (id)");
+  auto *sw = FindToggleSwitch(ctx, widget, argv[0]);
+  if (!sw)
+    return JS_NewBool(ctx, 0);
+  widget->ToggleToggleSwitch(sw);
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+static CheckBoxElement *FindCheckBox(JSContext *ctx, Widget *widget,
+                                     JSValueConst idVal) {
+  const char *idUtf8 = JS_ToCString(ctx, idVal);
+  if (!idUtf8)
+    return nullptr;
+  std::wstring id = Utils::ToWString(idUtf8);
+  JS_FreeCString(ctx, idUtf8);
+  return dynamic_cast<CheckBoxElement *>(widget->FindElementById(id));
+}
+
+JSValue JsWidgetSetCheckBoxChecked(JSContext *ctx, JSValueConst thisVal,
+                                   int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setCheckBoxChecked",
+                          "expected (id, checked)");
+  auto *cb = FindCheckBox(ctx, widget, argv[0]);
+  if (!cb)
+    return JS_NewBool(ctx, 0);
+  CheckBoxElement::State wanted = CheckBoxElement::State::Unchecked;
+  if (JS_IsString(argv[1])) {
+    const char *s = JS_ToCString(ctx, argv[1]);
+    if (s) {
+      const std::string sstr(s);
+      JS_FreeCString(ctx, s);
+      if (sstr == "indeterminate")
+        wanted = CheckBoxElement::State::Indeterminate;
+      else if (sstr != "false" && sstr != "0")
+        wanted = CheckBoxElement::State::Checked;
+    }
+  } else if (JS_ToBool(ctx, argv[1]) == 1) {
+    wanted = CheckBoxElement::State::Checked;
+  }
+  if (cb->GetState() != wanted) {
+    cb->SetState(wanted);
+    std::wstring value = L"false";
+    if (wanted == CheckBoxElement::State::Checked)
+      value = L"true";
+    else if (wanted == CheckBoxElement::State::Indeterminate)
+      value = L"indeterminate";
+    if (cb->m_OnChangeCallbackId != -1)
+      JSEngine::CallEventCallbackWithText(cb->m_OnChangeCallbackId, widget,
+                                          value);
+    else if (widget->GetInputSink())
+      widget->GetInputSink()->OnElementMouseUp(widget, cb, 0, 0);
+  }
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetCheckBoxChecked(JSContext *ctx, JSValueConst thisVal,
+                                   int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getCheckBoxChecked", "expected (id)");
+  auto *cb = FindCheckBox(ctx, widget, argv[0]);
+  if (!cb)
+    return JS_NewBool(ctx, 0);
+  return JS_NewBool(ctx, cb->IsChecked() ? 1 : 0);
+}
+
+JSValue JsWidgetGetCheckBoxState(JSContext *ctx, JSValueConst thisVal,
+                                 int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NULL;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getCheckBoxState", "expected (id)");
+  auto *cb = FindCheckBox(ctx, widget, argv[0]);
+  if (!cb)
+    return JS_NULL;
+  const char *s = cb->GetState() == CheckBoxElement::State::Checked
+                      ? "checked"
+                      : (cb->GetState() == CheckBoxElement::State::Indeterminate
+                             ? "indeterminate"
+                             : "unchecked");
+  return JS_NewString(ctx, s);
+}
+
+JSValue JsWidgetToggleCheckBox(JSContext *ctx, JSValueConst thisVal, int argc,
+                               JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "toggleCheckBox", "expected (id)");
+  auto *cb = FindCheckBox(ctx, widget, argv[0]);
+  if (!cb)
+    return JS_NewBool(ctx, 0);
+  widget->ToggleCheckBox(cb);
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+static SliderElement *FindSlider(JSContext *ctx, Widget *widget,
+                                 JSValueConst idVal) {
+  const char *idUtf8 = JS_ToCString(ctx, idVal);
+  if (!idUtf8)
+    return nullptr;
+  std::wstring id = Utils::ToWString(idUtf8);
+  JS_FreeCString(ctx, idUtf8);
+  return dynamic_cast<SliderElement *>(widget->FindElementById(id));
+}
+
+JSValue JsWidgetSetSliderValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                               JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setSliderValue", "expected (id, value)");
+  auto *sl = FindSlider(ctx, widget, argv[0]);
+  if (!sl)
+    return JS_NewBool(ctx, 0);
+  double wanted = 0.0;
+  if (JS_ToFloat64(ctx, &wanted, argv[1]) != 0) {
+    JS_FreeValue(ctx, JS_ThrowTypeError(ctx, "value must be a number"));
+    return JS_EXCEPTION;
+  }
+  const double wasValue = sl->GetValue();
+  if (sl->SnapAndClamp(wanted) != wasValue) {
+    sl->SetValue(wanted);
+    widget->Redraw();
+    const std::wstring value =
+        Utils::ToWString(SliderElement::FormatValue(sl->GetValue()));
+    if (sl->m_OnChangeCallbackId != -1)
+      JSEngine::CallEventCallbackWithText(sl->m_OnChangeCallbackId, widget,
+                                          value);
+    else if (widget->GetInputSink())
+      widget->GetInputSink()->OnElementMouseUp(widget, sl, 0, 0);
+  }
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetSliderValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                               JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getSliderValue", "expected (id)");
+  auto *sl = FindSlider(ctx, widget, argv[0]);
+  if (!sl)
+    return JS_UNDEFINED;
+  return JS_NewFloat64(ctx, sl->GetValue());
+}
+
+static DropDownElement *FindDropDown(JSContext *ctx, Widget *widget,
+                                     JSValueConst idVal) {
+  const char *idUtf8 = JS_ToCString(ctx, idVal);
+  if (!idUtf8)
+    return nullptr;
+  std::wstring id = Utils::ToWString(idUtf8);
+  JS_FreeCString(ctx, idUtf8);
+  return dynamic_cast<DropDownElement *>(widget->FindElementById(id));
+}
+
+JSValue JsWidgetSetDropDownIndex(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setDropDownIndex", "expected (id, index)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_NewBool(ctx, 0);
+  int32_t wanted = -1;
+  if (JS_ToInt32(ctx, &wanted, argv[1]) != 0) {
+    JS_FreeValue(ctx, JS_ThrowTypeError(ctx, "index must be a number"));
+    return JS_EXCEPTION;
+  }
+  const int clamped =
+      wanted < -1 ? -1
+                  : (wanted >= dd->OptionCount() ? dd->OptionCount() - 1
+                                                : wanted);
+  if (clamped != dd->GetSelectedIndex()) {
+    dd->SetSelectedIndex(clamped);
+    widget->SyncDropDownScrollTop(dd, clamped);
+    widget->Redraw();
+    if (dd->m_OnChangeCallbackId != -1)
+      JSEngine::CallEventCallbackWithText(dd->m_OnChangeCallbackId, widget,
+                                          dd->SelectedValue());
+    else if (widget->GetInputSink())
+      widget->GetInputSink()->OnElementMouseUp(widget, dd, 0, 0);
+  }
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetDropDownIndex(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getDropDownIndex", "expected (id)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_UNDEFINED;
+  return JS_NewInt32(ctx, dd->GetSelectedIndex());
+}
+
+/**
+ * @brief Selects an option by value string, or by index when given a number.
+ *
+ * An unknown value is a silent no-op and returns false; an out-of-range index
+ * clamps, matching setDropDownIndex.
+ */
+JSValue JsWidgetSetDropDownValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setDropDownValue", "expected (id, value)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_NewBool(ctx, 0);
+
+  int target = -2; // -2 = unresolved
+  if (JS_IsNumber(argv[1])) {
+    double numeric = 0.0;
+    if (JS_ToFloat64(ctx, &numeric, argv[1]) != 0)
+      return JS_EXCEPTION;
+    target = static_cast<int>(numeric);
+    const int count = dd->OptionCount();
+    if (target < -1)
+      target = -1;
+    else if (count > 0 && target >= count)
+      target = count - 1;
+    else if (count == 0)
+      target = -1;
+  } else if (JS_IsString(argv[1])) {
+    const char *s = JS_ToCString(ctx, argv[1]);
+    if (!s)
+      return JS_EXCEPTION;
+    target = dd->IndexForValue(Utils::ToWString(s));
+    JS_FreeCString(ctx, s);
+    if (target < 0)
+      return JS_NewBool(ctx, 0);
+  } else {
+    return JS_NewBool(ctx, 0);
+  }
+
+  if (target != dd->GetSelectedIndex()) {
+    dd->SetSelectedIndex(target);
+    widget->SyncDropDownScrollTop(dd, target);
+    widget->Redraw();
+    if (dd->m_OnChangeCallbackId != -1)
+      JSEngine::CallEventCallbackWithText(dd->m_OnChangeCallbackId, widget,
+                                          dd->SelectedValue());
+    else if (widget->GetInputSink())
+      widget->GetInputSink()->OnElementMouseUp(widget, dd, 0, 0);
+  }
+  widget->Redraw();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetDropDownValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getDropDownValue", "expected (id)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_UNDEFINED;
+  return JS_NewString(ctx, Utils::ToString(dd->SelectedValue()).c_str());
+}
+
+JSValue JsWidgetGetDropDownLabel(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getDropDownLabel", "expected (id)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_UNDEFINED;
+  return JS_NewString(ctx, Utils::ToString(dd->SelectedLabel()).c_str());
+}
+
+JSValue JsWidgetGetDropDownOptionCount(JSContext *ctx, JSValueConst thisVal,
+                                       int argc, JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getDropDownOptionCount", "expected (id)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd)
+    return JS_UNDEFINED;
+  return JS_NewInt32(ctx, dd->OptionCount());
+}
+
+JSValue JsWidgetOpenDropDown(JSContext *ctx, JSValueConst thisVal, int argc,
+                             JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "openDropDown", "expected (id)");
+  auto *dd = FindDropDown(ctx, widget, argv[0]);
+  if (!dd || dd->m_Disabled)
+    return JS_NewBool(ctx, 0);
+  widget->OpenDropDown(dd);
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetCloseDropDown(JSContext *ctx, JSValueConst thisVal, int,
+                              JSValueConst *) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  widget->CloseDropDown();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetIsDropDownOpen(JSContext *ctx, JSValueConst thisVal, int argc,
+                               JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc >= 1 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+    auto *dd = FindDropDown(ctx, widget, argv[0]);
+    return JS_NewBool(ctx, widget->IsDropDownOpen(dd) ? 1 : 0);
+  }
+  return JS_NewBool(ctx, widget->IsDropDownOpen() ? 1 : 0);
+}
+
+static ComboBoxElement *FindComboBox(JSContext *ctx, Widget *widget,
+                                     JSValueConst idVal) {
+  const char *idUtf8 = JS_ToCString(ctx, idVal);
+  if (!idUtf8)
+    return nullptr;
+  std::wstring id = Utils::ToWString(idUtf8);
+  JS_FreeCString(ctx, idUtf8);
+  return dynamic_cast<ComboBoxElement *>(widget->FindElementById(id));
+}
+
+JSValue JsWidgetSetComboBoxIndex(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setComboBoxIndex", "expected (id, index)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_NewBool(ctx, 0);
+  int32_t wanted = -1;
+  if (JS_ToInt32(ctx, &wanted, argv[1]) != 0) {
+    JS_FreeValue(ctx, JS_ThrowTypeError(ctx, "index must be a number"));
+    return JS_EXCEPTION;
+  }
+  combo->SelectOption(wanted);
+  widget->Redraw();
+  if (combo->m_OnChangeCallbackId != -1)
+    JSEngine::CallEventCallbackWithText(combo->m_OnChangeCallbackId, widget,
+                                        combo->SelectedValue());
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetComboBoxIndex(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getComboBoxIndex", "expected (id)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_UNDEFINED;
+  return JS_NewInt32(ctx, combo->GetSelectedIndex());
+}
+
+JSValue JsWidgetSetComboBoxValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setComboBoxValue", "expected (id, value)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_NewBool(ctx, 0);
+  const char *valUtf8 = JS_ToCString(ctx, argv[1]);
+  if (!valUtf8)
+    return JS_NewBool(ctx, 0);
+  std::wstring val = Utils::ToWString(valUtf8);
+  JS_FreeCString(ctx, valUtf8);
+  const int idx = combo->IndexForValue(val);
+  if (idx >= 0)
+    combo->SelectOption(idx);
+  else
+    combo->SetText(val);
+  widget->Redraw();
+  if (combo->m_OnChangeCallbackId != -1)
+    JSEngine::CallEventCallbackWithText(combo->m_OnChangeCallbackId, widget,
+                                        combo->SelectedValue());
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetComboBoxValue(JSContext *ctx, JSValueConst thisVal, int argc,
+                                 JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getComboBoxValue", "expected (id)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_UNDEFINED;
+  return JS_NewString(ctx, Utils::ToString(combo->SelectedValue()).c_str());
+}
+
+JSValue JsWidgetSetComboBoxText(JSContext *ctx, JSValueConst thisVal, int argc,
+                                JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 2)
+    return ThrowTypeError(ctx, "setComboBoxText", "expected (id, text)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_NewBool(ctx, 0);
+  const char *tUtf8 = JS_ToCString(ctx, argv[1]);
+  if (!tUtf8)
+    return JS_NewBool(ctx, 0);
+  std::wstring t = Utils::ToWString(tUtf8);
+  JS_FreeCString(ctx, tUtf8);
+  combo->SetText(t);
+  widget->Redraw();
+  if (combo->m_OnTextChangeCallbackId != -1)
+    JSEngine::CallEventCallbackWithText(combo->m_OnTextChangeCallbackId, widget,
+                                        combo->GetText());
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetGetComboBoxText(JSContext *ctx, JSValueConst thisVal, int argc,
+                                JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_UNDEFINED;
+  if (argc < 1)
+    return ThrowTypeError(ctx, "getComboBoxText", "expected (id)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo)
+    return JS_UNDEFINED;
+  return JS_NewString(ctx, Utils::ToString(combo->GetText()).c_str());
+}
+
+JSValue JsWidgetOpenComboBox(JSContext *ctx, JSValueConst thisVal, int argc,
+                             JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc < 1)
+    return ThrowTypeError(ctx, "openComboBox", "expected (id)");
+  auto *combo = FindComboBox(ctx, widget, argv[0]);
+  if (!combo || combo->m_Disabled)
+    return JS_NewBool(ctx, 0);
+  widget->OpenComboBox(combo);
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetCloseComboBox(JSContext *ctx, JSValueConst thisVal, int,
+                              JSValueConst *) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  widget->CloseComboBox();
+  return JS_NewBool(ctx, 1);
+}
+
+JSValue JsWidgetIsComboBoxOpen(JSContext *ctx, JSValueConst thisVal, int argc,
+                               JSValueConst *argv) {
+  Widget *widget = GetAnyWidget(ctx, thisVal);
+  if (!widget)
+    return JS_NewBool(ctx, 0);
+  if (argc >= 1 && !JS_IsUndefined(argv[0]) && !JS_IsNull(argv[0])) {
+    auto *combo = FindComboBox(ctx, widget, argv[0]);
+    return JS_NewBool(ctx, widget->IsComboBoxOpen(combo) ? 1 : 0);
+  }
+  return JS_NewBool(ctx, widget->IsComboBoxOpen() ? 1 : 0);
 }
 
 JSValue JsWidgetOpenColorPickerEyedropper(JSContext *ctx, JSValueConst thisVal,
@@ -3344,6 +4575,11 @@ const JSCFunctionListEntry kWidgetProtoFuncs[] = {
     JS_CFUNC_DEF("addText", 1, JsWidgetAddText),
     JS_CFUNC_DEF("addInputBox", 1, JsWidgetAddInputBox),
     JS_CFUNC_DEF("addColorPicker", 1, JsWidgetAddColorPicker),
+    JS_CFUNC_DEF("addToggleSwitch", 1, JsWidgetAddToggleSwitch),
+    JS_CFUNC_DEF("addCheckBox", 1, JsWidgetAddCheckBox),
+    JS_CFUNC_DEF("addSlider", 1, JsWidgetAddSlider),
+    JS_CFUNC_DEF("addDropDown", 1, JsWidgetAddDropDown),
+    JS_CFUNC_DEF("addComboBox", 1, JsWidgetAddComboBox),
     JS_CFUNC_DEF("addBar", 1, JsWidgetAddBar),
     JS_CFUNC_DEF("addLine", 1, JsWidgetAddLine),
     JS_CFUNC_DEF("addHistogram", 1, JsWidgetAddHistogram),
@@ -3377,6 +4613,39 @@ const JSCFunctionListEntry kWidgetProtoFuncs[] = {
     JS_CFUNC_DEF("getColorPickerColor", 1, JsWidgetGetColorPickerColor),
     JS_CFUNC_DEF("openColorPickerEyedropper", 1,
                  JsWidgetOpenColorPickerEyedropper),
+
+    // ToggleSwitch
+    JS_CFUNC_DEF("setToggleSwitchChecked", 2, JsWidgetSetToggleSwitchChecked),
+    JS_CFUNC_DEF("getToggleSwitchChecked", 1, JsWidgetGetToggleSwitchChecked),
+    JS_CFUNC_DEF("toggleToggleSwitch", 1, JsWidgetToggleToggleSwitch),
+    JS_CFUNC_DEF("setCheckBoxChecked", 2, JsWidgetSetCheckBoxChecked),
+    JS_CFUNC_DEF("getCheckBoxChecked", 1, JsWidgetGetCheckBoxChecked),
+    JS_CFUNC_DEF("getCheckBoxState", 1, JsWidgetGetCheckBoxState),
+    JS_CFUNC_DEF("toggleCheckBox", 1, JsWidgetToggleCheckBox),
+    JS_CFUNC_DEF("setSliderValue", 2, JsWidgetSetSliderValue),
+    JS_CFUNC_DEF("getSliderValue", 1, JsWidgetGetSliderValue),
+
+    // DropDown
+    JS_CFUNC_DEF("setDropDownIndex", 2, JsWidgetSetDropDownIndex),
+    JS_CFUNC_DEF("getDropDownIndex", 1, JsWidgetGetDropDownIndex),
+    JS_CFUNC_DEF("setDropDownValue", 2, JsWidgetSetDropDownValue),
+    JS_CFUNC_DEF("getDropDownValue", 1, JsWidgetGetDropDownValue),
+    JS_CFUNC_DEF("getDropDownLabel", 1, JsWidgetGetDropDownLabel),
+    JS_CFUNC_DEF("getDropDownOptionCount", 1, JsWidgetGetDropDownOptionCount),
+    JS_CFUNC_DEF("openDropDown", 1, JsWidgetOpenDropDown),
+    JS_CFUNC_DEF("closeDropDown", 0, JsWidgetCloseDropDown),
+    JS_CFUNC_DEF("isDropDownOpen", 1, JsWidgetIsDropDownOpen),
+
+    // ComboBox
+    JS_CFUNC_DEF("setComboBoxIndex", 2, JsWidgetSetComboBoxIndex),
+    JS_CFUNC_DEF("getComboBoxIndex", 1, JsWidgetGetComboBoxIndex),
+    JS_CFUNC_DEF("setComboBoxValue", 2, JsWidgetSetComboBoxValue),
+    JS_CFUNC_DEF("getComboBoxValue", 1, JsWidgetGetComboBoxValue),
+    JS_CFUNC_DEF("setComboBoxText", 2, JsWidgetSetComboBoxText),
+    JS_CFUNC_DEF("getComboBoxText", 1, JsWidgetGetComboBoxText),
+    JS_CFUNC_DEF("openComboBox", 1, JsWidgetOpenComboBox),
+    JS_CFUNC_DEF("closeComboBox", 0, JsWidgetCloseComboBox),
+    JS_CFUNC_DEF("isComboBoxOpen", 1, JsWidgetIsComboBoxOpen),
 
     // InputBox
     JS_CFUNC_DEF("focusInputBox", 1, JsWidgetFocusInputBox),
@@ -3589,6 +4858,9 @@ JSValue JsWidgetWindowCtor(JSContext *ctx, JSValueConst, int argc,
           Widget::s_HwndMap.erase(existing->GetWindow());
       }
     }
+    // This manual erase bypasses Widget::RemoveWidget, so close any panel
+    // owned by the replaced instance here.
+    SettingsPanel::CloseAllForTarget(existing);
     // Lock released before delete: the destructor calls DestroyWindow
     // which dispatches WM_DESTROY synchronously; holding the lock there
     // would deadlock.
@@ -3735,6 +5007,11 @@ JSValue JsWidgetWindowCtor(JSContext *ctx, JSValueConst, int argc,
     return JS_ThrowInternalError(ctx, "Failed to create widget window");
   }
 
+  if (parsed.hasSettings) {
+    widget->SetSettingsSchema(std::move(parsed.settings));
+    Settings::LoadWidgetSettingValues(options.id, widget->GetSettings());
+  }
+
   // A widget ID has no persisted state until its first successful creation.
   // Store that initial state now, rather than waiting for a later move or
   // resize event.  Existing settings are deliberately never replaced here.
@@ -3768,6 +5045,9 @@ JSValue JsWidgetWindowCtor(JSContext *ctx, JSValueConst, int argc,
 
   if (!options.scriptPath.empty()) {
     RunWidgetUiScriptImpl(ctx, widget, options.scriptPath);
+  }
+  if (parsed.hasSettings) {
+    ApplyAllSettings(widget);
   }
   return obj;
 }

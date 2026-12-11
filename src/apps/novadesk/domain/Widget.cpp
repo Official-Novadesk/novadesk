@@ -11,6 +11,7 @@
 #include "Settings.h"
 #include "Resource.h"
 #include "Utils.h"
+#include "../shared/Utils.h"
 #include "../render/FlexLayoutEngine.h"
 #include "WidgetLayoutHelper.h"
 #include "WidgetDropTarget.h"
@@ -46,8 +47,10 @@
 #include "../shared/System.h"
 #include "BitmapElement.h"
 #include "WidgetContextMenuHelper.h"
+#include "SettingsPanel.h"
 #include "InputBoxContextMenuHelper.h"
 #include "ColorPickerPopup.h"
+#include "OptionListPopup.h"
 #include "../scripting/quickjs/engine/JSEngine.h"
 #include "InputBoxElement.h"
 #include "../shared/PathUtils.h"
@@ -65,11 +68,15 @@ std::unordered_set<Widget *> Widget::s_WidgetSet;
 std::unordered_map<HWND, Widget *> Widget::s_HwndMap;
 std::atomic<bool> Widget::s_IsMenuActive{false};
 std::atomic<int> Widget::s_ActiveColorPickerCount{0};
+std::atomic<int> Widget::s_ActiveDropDownCount{0};
 
 namespace {
 std::mutex g_windowBatchMutex;
 int g_windowBatchDepth = 0;
 std::vector<Widget *> g_pendingWindowShows;
+
+/// Rows skipped by PageUp/PageDown on a closed drop-down.
+constexpr int kDropDownKeyboardPage = 5;
 } // namespace
 
 // Check if a widget pointer is valid (exists in the global widgets list).
@@ -86,13 +93,21 @@ std::vector<Widget *> Widget::GetAllWidgets() {
 }
 
 void Widget::RemoveWidget(Widget *widget) {
-  std::lock_guard<std::mutex> lock(s_WidgetMutex);
-  auto it = std::find(widgets.begin(), widgets.end(), widget);
-  if (it != widgets.end())
-    widgets.erase(it);
-  s_WidgetSet.erase(widget);
-  if (widget)
-    s_HwndMap.erase(widget->m_hWnd);
+  {
+    std::lock_guard<std::mutex> lock(s_WidgetMutex);
+    auto it = std::find(widgets.begin(), widgets.end(), widget);
+    if (it != widgets.end())
+      widgets.erase(it);
+    s_WidgetSet.erase(widget);
+    if (widget)
+      s_HwndMap.erase(widget->m_hWnd);
+  }
+
+  // A settings panel is owned by the widget it edits; once that widget is no
+  // longer registered it must not be touched again.  Panels are destroyed
+  // after releasing the mutex because their own teardown re-enters
+  // RemoveWidget.
+  SettingsPanel::CloseAllForTarget(widget);
 }
 
 void Widget::ClearAllWidgets() {
@@ -421,6 +436,10 @@ void Widget::Refresh() {
     JSEngine::ExecuteWidgetScript(this);
   }
   EndUpdate();
+
+  // The script rebuilt every element from its own defaults; the user's saved
+  // settings have to win over them again.
+  ApplyAllSettings(this);
 }
 
 void Widget::SetFocus() {
@@ -524,7 +543,7 @@ std::wstring Widget::GetTitle() const {
 // Change the z-order position of this widget.
 // If all is true, affects all widgets in the same z-order group.
 void Widget::ChangeZPos(ZPOSITION zPos, bool all) {
-  if (Widget::IsMenuActive())
+  if (s_IsMenuActive.load(std::memory_order_relaxed))
     return;
 
   ZPOSITION oldZPos = m_WindowZPosition;
@@ -533,6 +552,7 @@ void Widget::ChangeZPos(ZPOSITION zPos, bool all) {
   bool changed = (m_Options.zPos != zPos);
   m_Options.zPos = zPos;
   m_WindowZPosition = zPos;
+  SettingsPanel::SyncTargetVisuals(this);
 
   switch (zPos) {
   case ZPOSITION_ONTOPMOST:
@@ -617,6 +637,8 @@ timer_check:
 void Widget::ChangeSingleZPos(ZPOSITION zPos, bool all) {
   if (zPos == ZPOSITION_NORMAL && (!all || System::GetShowDesktop())) {
     m_WindowZPosition = zPos;
+    m_Options.zPos = zPos;
+    SettingsPanel::SyncTargetVisuals(this);
     if (m_hWnd) {
       SetWindowPos(m_hWnd, System::GetBackmostTopWindow(), 0, 0, 0, 0,
                    ZPOS_FLAGS);
@@ -796,11 +818,17 @@ void Widget::SetDraggable(bool enable) {
   if (m_Options.draggable != enable) {
     m_Options.draggable = enable;
     Settings::SaveWidget(m_Options.id, m_Options);
+    SettingsPanel::SyncTargetVisuals(this);
   }
 }
 
 // Enable/disable resizing.
-void Widget::SetResizable(bool enable) { m_Options.resizable = enable; }
+void Widget::SetResizable(bool enable) {
+  if (m_Options.resizable != enable) {
+    m_Options.resizable = enable;
+    SettingsPanel::SyncTargetVisuals(this);
+  }
+}
 
 // Set minimum width.
 void Widget::SetMinWidth(int minWidth) {
@@ -903,6 +931,7 @@ void Widget::SetClickThrough(bool enable) {
       }
     }
     Settings::SaveWidget(m_Options.id, m_Options);
+    SettingsPanel::SyncTargetVisuals(this);
   }
 }
 
@@ -911,6 +940,7 @@ void Widget::SetKeepOnScreen(bool enable) {
   if (m_Options.keepOnScreen != enable) {
     m_Options.keepOnScreen = enable;
     Settings::SaveWidget(m_Options.id, m_Options);
+    SettingsPanel::SyncTargetVisuals(this);
   }
 }
 
@@ -919,6 +949,7 @@ void Widget::SetSnapEdges(bool enable) {
   if (m_Options.snapEdges != enable) {
     m_Options.snapEdges = enable;
     Settings::SaveWidget(m_Options.id, m_Options);
+    SettingsPanel::SyncTargetVisuals(this);
   }
 }
 
@@ -1027,6 +1058,10 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
 
   case WM_KILLFOCUS:
     if (widget) {
+      // The drop-down popup takes the foreground focus while it is open, so
+      // losing focus means the widget itself is no longer being worked with.
+      // The selection stays; only the keyboard target goes away.
+      widget->m_FocusedDropDown = nullptr;
       // Blur any focused input box
       if (widget->m_FocusedInputBox) {
         KillTimer(hWnd, TIMER_CARET);
@@ -1112,17 +1147,29 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
       // focused
       const bool isSelectingText = (widget->m_TextSelectionElement != nullptr);
       const bool inputBoxFocused = (widget->m_FocusedInputBox != nullptr);
+      // A slider press owns the pointer until release; never turn it into a
+      // window move.
+      const bool sliderDragActive = (widget->m_SliderDragElement != nullptr);
+      // Pressing a drop-down opens its popup; the threshold check that follows
+      // would otherwise drag the whole window across the desktop.
+      POINT pressPoint{};
+      GetCursorPos(&pressPoint);
+      ScreenToClient(hWnd, &pressPoint);
+      DropDownElement *pressedDropDown =
+          widget->TopDropDownAt(pressPoint.x, pressPoint.y);
 
       const bool ctrlHeld = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
       const bool hasSwipeContainer = (widget->m_SwipeContainer != nullptr);
       const bool isDragArea = (widget->m_MouseOverElement &&
                                widget->m_MouseOverElement->IsDragArea());
       const bool canDragWindow =
-          widget->m_Options.draggable || ctrlHeld || isDragArea;
+          !Settings::GetGlobalBool("disableWidgetDragging", false) &&
+          (widget->m_Options.draggable || ctrlHeld || isDragArea);
 
-      if (!widget->m_IsElementDragging && !widget->m_IsScrollbarDragging &&
+      if (!Widget::IsMenuActive() && (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 &&
+          !widget->m_IsElementDragging && !widget->m_IsScrollbarDragging &&
           !hasSwipeContainer && !isSelectingText && !inputBoxFocused &&
-          canDragWindow) {
+          !sliderDragActive && !pressedDropDown && canDragWindow) {
         SetCapture(hWnd);
         widget->m_IsDragging = true;
         widget->m_DragThresholdMet = false;
@@ -1198,45 +1245,74 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
     return 0;
 
   case WM_CAPTURECHANGED:
-    if (widget && widget->m_IsResizing) {
-      widget->m_IsResizing = false;
-      widget->m_ResizeEdge = WidgetResizeEdge::None;
-      Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
+    if (widget) {
+      if (widget->m_IsResizing) {
+        widget->m_IsResizing = false;
+        widget->m_ResizeEdge = WidgetResizeEdge::None;
+        Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
 
-      POINT ptCursor;
-      GetCursorPos(&ptCursor);
-      POINT ptClient = ptCursor;
-      ScreenToClient(hWnd, &ptClient);
-      JSEngine::MouseEventData eventData;
-      eventData.clientX = ptClient.x;
-      eventData.clientY = ptClient.y;
-      eventData.screenX = ptCursor.x;
-      eventData.screenY = ptCursor.y;
-      JSEngine::TriggerWidgetEvent(widget, "resizeEnd", &eventData);
-      JSEngine::TriggerWidgetEvent(widget, "resize-end", &eventData);
+        POINT ptCursor;
+        GetCursorPos(&ptCursor);
+        POINT ptClient = ptCursor;
+        ScreenToClient(hWnd, &ptClient);
+        JSEngine::MouseEventData eventData;
+        eventData.clientX = ptClient.x;
+        eventData.clientY = ptClient.y;
+        eventData.screenX = ptCursor.x;
+        eventData.screenY = ptCursor.y;
+        JSEngine::TriggerWidgetEvent(widget, "resizeEnd", &eventData);
+        JSEngine::TriggerWidgetEvent(widget, "resize-end", &eventData);
+      }
+      if (widget->m_IsDragging) {
+        widget->m_IsDragging = false;
+        if (widget->m_DragThresholdMet) {
+          RECT rc;
+          GetWindowRect(hWnd, &rc);
+          widget->m_Options.x = rc.left;
+          widget->m_Options.y = rc.top;
+          Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
+        }
+        widget->m_DragThresholdMet = false;
+      }
     }
     return 0;
 
   case WM_CANCELMODE:
-    if (widget && widget->m_IsResizing) {
-      widget->m_IsResizing = false;
-      widget->m_ResizeEdge = WidgetResizeEdge::None;
-      if (GetCapture() == hWnd) {
-        ReleaseCapture();
-      }
-      Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
+    if (widget) {
+      if (widget->m_IsResizing) {
+        widget->m_IsResizing = false;
+        widget->m_ResizeEdge = WidgetResizeEdge::None;
+        if (GetCapture() == hWnd) {
+          ReleaseCapture();
+        }
+        Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
 
-      POINT ptCursor;
-      GetCursorPos(&ptCursor);
-      POINT ptClient = ptCursor;
-      ScreenToClient(hWnd, &ptClient);
-      JSEngine::MouseEventData eventData;
-      eventData.clientX = ptClient.x;
-      eventData.clientY = ptClient.y;
-      eventData.screenX = ptCursor.x;
-      eventData.screenY = ptCursor.y;
-      JSEngine::TriggerWidgetEvent(widget, "resizeEnd", &eventData);
-      JSEngine::TriggerWidgetEvent(widget, "resize-end", &eventData);
+        POINT ptCursor;
+        GetCursorPos(&ptCursor);
+        POINT ptClient = ptCursor;
+        ScreenToClient(hWnd, &ptClient);
+        JSEngine::MouseEventData eventData;
+        eventData.clientX = ptClient.x;
+        eventData.clientY = ptClient.y;
+        eventData.screenX = ptCursor.x;
+        eventData.screenY = ptCursor.y;
+        JSEngine::TriggerWidgetEvent(widget, "resizeEnd", &eventData);
+        JSEngine::TriggerWidgetEvent(widget, "resize-end", &eventData);
+      }
+      if (widget->m_IsDragging) {
+        widget->m_IsDragging = false;
+        if (GetCapture() == hWnd) {
+          ReleaseCapture();
+        }
+        if (widget->m_DragThresholdMet) {
+          RECT rc;
+          GetWindowRect(hWnd, &rc);
+          widget->m_Options.x = rc.left;
+          widget->m_Options.y = rc.top;
+          Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
+        }
+        widget->m_DragThresholdMet = false;
+      }
     }
     return 0;
 
@@ -1391,6 +1467,24 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
         if (GetCapture() == hWnd) {
           ReleaseCapture();
         }
+      }
+
+      // If the left mouse button is no longer down (e.g. mouse up occurred while a
+      // modal menu or other window had focus, or widget just loaded), cancel dragging.
+      if (widget->m_IsDragging &&
+          ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 || Widget::IsMenuActive())) {
+        widget->m_IsDragging = false;
+        if (GetCapture() == hWnd) {
+          ReleaseCapture();
+        }
+        if (widget->m_DragThresholdMet) {
+          RECT rc;
+          GetWindowRect(hWnd, &rc);
+          widget->m_Options.x = rc.left;
+          widget->m_Options.y = rc.top;
+          Settings::SaveWidget(widget->m_Options.id, widget->m_Options);
+        }
+        widget->m_DragThresholdMet = false;
       }
 
       if (widget->m_IsDragging) {
@@ -1730,12 +1824,17 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
             widget->m_ColorPickerPopup->IsOpen()) {
           widget->m_ColorPickerPopup->UpdatePosition();
         }
+        if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen()) {
+          widget->m_OptionListPopup->UpdatePosition();
+        }
         if (widget->m_Tooltip.IsActive()) {
           widget->m_Tooltip.RepositionToCursor();
         }
         JSEngine::TriggerWidgetEvent(widget, "move");
       }
       if (sized) {
+        if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen())
+          widget->m_OptionListPopup->UpdatePosition();
         widget->Redraw();
         JSEngine::TriggerWidgetEvent(widget, "resize");
       }
@@ -1818,6 +1917,9 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
         s_WidgetSet.erase(widget);
         s_HwndMap.erase(hWnd);
       }
+      // This manual unregister bypasses RemoveWidget; close any settings
+      // panel owned by the widget before it is deleted.
+      SettingsPanel::CloseAllForTarget(widget);
       // Lock released before delete: the destructor calls DestroyWindow
       // which dispatches WM_DESTROY synchronously; holding the lock there
       // would deadlock.
@@ -1855,11 +1957,104 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
         return 0;
       }
     }
+    // A focused drop-down owns navigation keys even when a text selection or an
+    // input box also holds state: those branches above return early for the keys
+    // they handle, which would otherwise swallow Up/Down and Enter.
+    if (widget && widget->m_FocusedDropDown &&
+        !widget->IsTrackedElement(widget->m_FocusedDropDown))
+      widget->m_FocusedDropDown = nullptr;
+    if (widget && widget->m_FocusedDropDown) {
+      DropDownElement *dropDown = widget->m_FocusedDropDown;
+      const int count = dropDown->OptionCount();
+      const int index = dropDown->GetSelectedIndex();
+      const bool isOpen = widget->IsDropDownOpen(dropDown);
+      const bool stepKey =
+          wParam == VK_UP || wParam == VK_DOWN || wParam == VK_HOME ||
+          wParam == VK_END || wParam == VK_PRIOR || wParam == VK_NEXT;
+      // Alt+Down is the Windows combo-box gesture for opening the list.
+      const bool altHeld = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+      const bool toggleKey = wParam == VK_RETURN || wParam == VK_SPACE ||
+                             (wParam == VK_DOWN && altHeld);
+      if (!dropDown->m_Disabled && !isOpen && (stepKey || toggleKey)) {
+        if (toggleKey) {
+          widget->OpenDropDown(dropDown);
+          if (!Widget::IsValid(widget))
+            return 0;
+          widget->Redraw();
+          return 0;
+        }
+        if (count <= 0)
+          return 0;
+        int next = index;
+        switch (wParam) {
+        case VK_UP:
+          next = index < 0 ? count - 1 : index - 1;
+          break;
+        case VK_DOWN:
+          next = index < 0 ? 0 : index + 1;
+          break;
+        case VK_HOME:
+          next = 0;
+          break;
+        case VK_END:
+          next = count - 1;
+          break;
+        case VK_PRIOR:
+          next = index < 0 ? 0 : index - kDropDownKeyboardPage;
+          break;
+        case VK_NEXT:
+          next = index < 0 ? count - 1 : index + kDropDownKeyboardPage;
+          break;
+        default:
+          break;
+        }
+        next = (std::max)(0, (std::min)(count - 1, next));
+        if (next != index) {
+          dropDown->SetSelectedIndex(next);
+          widget->NotifyDropDownChange(dropDown);
+          if (!Widget::IsValid(widget))
+            return 0;
+          widget->Redraw();
+        }
+        return 0;
+      }
+      if (isOpen)
+        return 0;
+      if (wParam == VK_ESCAPE) {
+        widget->m_FocusedDropDown = nullptr;
+        return 0;
+      }
+    }
     // Route keyboard to focused input box (editable text field).
     if (widget && widget->m_FocusedInputBox) {
       InputBoxElement *input = widget->m_FocusedInputBox;
       bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
       bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
+      auto *comboInput = dynamic_cast<ComboBoxElement *>(input);
+      if (comboInput) {
+        if (wParam == VK_DOWN || wParam == VK_UP) {
+          if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen()) {
+            int cur = widget->m_OptionListPopup->GetHighlight();
+            int next = (wParam == VK_DOWN) ? cur + 1 : cur - 1;
+            widget->m_OptionListPopup->SetHighlight(next, true);
+            return 0;
+          } else if (wParam == VK_DOWN) {
+            widget->OpenComboBox(comboInput);
+            return 0;
+          }
+        }
+        if (wParam == VK_RETURN && widget->m_OptionListPopup &&
+            widget->m_OptionListPopup->IsOpen()) {
+          widget->m_OptionListPopup->CommitHighlighted();
+          return 0;
+        }
+        if (wParam == VK_ESCAPE && widget->m_OptionListPopup &&
+            widget->m_OptionListPopup->IsOpen()) {
+          widget->CloseComboBox();
+          return 0;
+        }
+      }
 
       if (ctrl && wParam == 'A') {
         input->SelectAll();
@@ -1888,6 +2083,15 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
         std::wstring clip;
         if (novadesk::shared::system::ClipboardGetText(clip)) {
           input->ReplaceSelection(clip);
+          if (auto *combo = dynamic_cast<ComboBoxElement *>(input)) {
+            if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen()) {
+              widget->m_OptionListPopup->FilterBy(combo->GetText());
+            } else if (combo->m_OpenOnType) {
+              widget->OpenComboBox(combo);
+              if (widget->m_OptionListPopup)
+                widget->m_OptionListPopup->FilterBy(combo->GetText());
+            }
+          }
           if (input->m_OnTextChangeCallbackId != -1)
             JSEngine::CallEventCallbackWithText(input->m_OnTextChangeCallbackId,
                                                 widget, input->GetText());
@@ -1906,6 +2110,8 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
           if (input->m_OnEnterCallbackId != -1)
             JSEngine::CallEventCallbackWithText(input->m_OnEnterCallbackId,
                                                 widget, input->GetText());
+          else if (widget->m_InputSink)
+            widget->m_InputSink->OnInputCommitted(widget, input);
         }
         return 0;
       }
@@ -1922,11 +2128,53 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
       }
 
       bool changed = input->HandleKeyDown(wParam, shift, ctrl);
-      if (changed && input->m_OnTextChangeCallbackId != -1)
-        JSEngine::CallEventCallbackWithText(input->m_OnTextChangeCallbackId,
-                                            widget, input->GetText());
+      if (changed) {
+        if (auto *combo = dynamic_cast<ComboBoxElement *>(input)) {
+          if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen()) {
+            widget->m_OptionListPopup->FilterBy(combo->GetText());
+          } else if (combo->m_OpenOnType) {
+            widget->OpenComboBox(combo);
+            if (widget->m_OptionListPopup)
+              widget->m_OptionListPopup->FilterBy(combo->GetText());
+          }
+        }
+        if (input->m_OnTextChangeCallbackId != -1)
+          JSEngine::CallEventCallbackWithText(input->m_OnTextChangeCallbackId,
+                                              widget, input->GetText());
+      }
       widget->Redraw();
       return 0;
+    }
+    // Route arrow/Home/End keys to the focused slider.
+    if (widget && widget->m_FocusedSlider &&
+        widget->IsTrackedElement(widget->m_FocusedSlider)) {
+      SliderElement *slider = widget->m_FocusedSlider;
+      const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+      double newValue = 0.0;
+      const bool consumed = slider->HandleKeyDown(
+          static_cast<unsigned int>(wParam), shift, newValue);
+      if (consumed) {
+        slider->SetValue(newValue);
+        widget->NotifySliderChange(slider, /*isFinal=*/true);
+        if (!Widget::IsValid(widget))
+          return 0;
+        widget->Redraw();
+        return 0;
+      }
+      // Navigation keys belong to the slider even when already at the limit.
+      switch (wParam) {
+      case VK_LEFT:
+      case VK_RIGHT:
+      case VK_UP:
+      case VK_DOWN:
+      case VK_HOME:
+      case VK_END:
+      case VK_PRIOR:
+      case VK_NEXT:
+        return 0;
+      default:
+        break;
+      }
     }
     return DefWindowProc(hWnd, message, wParam, lParam);
 
@@ -1936,6 +2184,15 @@ LRESULT CALLBACK Widget::WndProc(HWND hWnd, UINT message, WPARAM wParam,
       InputBoxElement *input = widget->m_FocusedInputBox;
       auto result = input->HandleChar(ch);
       if (result == InputBoxElement::HandleCharResult::Changed) {
+        if (auto *combo = dynamic_cast<ComboBoxElement *>(input)) {
+          if (widget->m_OptionListPopup && widget->m_OptionListPopup->IsOpen()) {
+            widget->m_OptionListPopup->FilterBy(combo->GetText());
+          } else if (combo->m_OpenOnType) {
+            widget->OpenComboBox(combo);
+            if (widget->m_OptionListPopup)
+              widget->m_OptionListPopup->FilterBy(combo->GetText());
+          }
+        }
         if (input->m_OnTextChangeCallbackId != -1)
           JSEngine::CallEventCallbackWithText(input->m_OnTextChangeCallbackId,
                                               widget, input->GetText());
@@ -2383,9 +2640,210 @@ void Widget::AddColorPicker(const PropertyParser::ColorPickerOptions &options) {
   Redraw();
 }
 
+void Widget::AddToggleSwitch(
+    const PropertyParser::ToggleSwitchOptions &options) {
+  if (options.id.empty())
+    return;
+  if (FindElementById(options.id))
+    RemoveElements(options.id);
+  auto *element = new ToggleSwitchElement(
+      options.id, options.x, options.y,
+      options.width > 0 ? options.width : 48,
+      options.height > 0 ? options.height : 26);
+  PropertyParser::ApplyToggleSwitchOptions(element, options);
+  m_Elements.push_back(std::unique_ptr<Element>(element));
+  m_TrackedElements.insert(element);
+  if (!element->GetId().empty())
+    m_ElementIndex[element->GetId()] = element;
+  UpdateContainerForElement(element, options.containerId);
+  Redraw();
+}
+
+void Widget::ToggleToggleSwitch(ToggleSwitchElement *element) {
+  if (!element || element->m_Disabled)
+    return;
+  element->Toggle();
+  Redraw();
+  const std::wstring value = element->IsChecked() ? L"true" : L"false";
+  const int callbackId = element->m_OnChangeCallbackId;
+  if (callbackId != -1) {
+    JSEngine::CallEventCallbackWithText(callbackId, this, value);
+    return;
+  }
+  if (m_InputSink)
+    m_InputSink->OnElementMouseUp(this, element, 0, 0);
+}
+
+
+
+void Widget::AddCheckBox(const PropertyParser::CheckBoxOptions &options) {
+  if (options.id.empty())
+    return;
+  if (FindElementById(options.id))
+    RemoveElements(options.id);
+  auto *element = new CheckBoxElement(
+      options.id, options.x, options.y,
+      options.width > 0 ? options.width : 16,
+      options.height > 0 ? options.height : 22);
+  PropertyParser::ApplyCheckBoxOptions(element, options);
+  m_Elements.push_back(std::unique_ptr<Element>(element));
+  m_TrackedElements.insert(element);
+  if (!element->GetId().empty())
+    m_ElementIndex[element->GetId()] = element;
+  UpdateContainerForElement(element, options.containerId);
+  Redraw();
+}
+
+void Widget::ToggleCheckBox(CheckBoxElement *element) {
+  if (!element || element->m_Disabled)
+    return;
+  element->Toggle();
+  Redraw();
+  std::wstring value = L"false";
+  if (element->GetState() == CheckBoxElement::State::Checked)
+    value = L"true";
+  else if (element->GetState() == CheckBoxElement::State::Indeterminate)
+    value = L"indeterminate";
+  const int callbackId = element->m_OnChangeCallbackId;
+  if (callbackId != -1) {
+    JSEngine::CallEventCallbackWithText(callbackId, this, value);
+    return;
+  }
+  if (m_InputSink)
+    m_InputSink->OnElementMouseUp(this, element, 0, 0);
+}
+
+
+
+void Widget::AddSlider(const PropertyParser::SliderOptions &options) {
+  if (options.id.empty())
+    return;
+  if (FindElementById(options.id))
+    RemoveElements(options.id);
+  auto *element = new SliderElement(
+      options.id, options.x, options.y,
+      options.width > 0 ? options.width : 140,
+      options.height > 0 ? options.height : 26);
+  PropertyParser::ApplySliderOptions(element, options);
+  m_Elements.push_back(std::unique_ptr<Element>(element));
+  m_TrackedElements.insert(element);
+  if (!element->GetId().empty())
+    m_ElementIndex[element->GetId()] = element;
+  UpdateContainerForElement(element, options.containerId);
+  Redraw();
+}
+
+void Widget::NotifySliderChange(SliderElement *element, bool isFinal) {
+  if (!element)
+    return;
+  const std::wstring value =
+      Utils::ToWString(SliderElement::FormatValue(element->GetValue()));
+  // Redraw immediately so the thumb position is current before the callback
+  // runs (mirrors the Redraw() added to ToggleCheckBox/ToggleToggleSwitch).
+  Redraw();
+  const int callbackId =
+      isFinal ? element->m_OnChangeCallbackId : element->m_OnInputCallbackId;
+  if (callbackId != -1) {
+    JSEngine::CallEventCallbackWithText(callbackId, this, value);
+    return;
+  }
+  // onInput has no sink fallback: only the final commit routes to settings.
+  if (isFinal && !element->m_OnInputCallbackId && m_InputSink)
+    m_InputSink->OnElementMouseUp(this, element, 0, 0);
+}
+
+void Widget::AddDropDown(const PropertyParser::DropDownOptions &options) {
+  if (options.id.empty())
+    return;
+  // Close first: re-adding an id whose popup is open would otherwise leave the
+  // popup pointing at a destroyed element.
+  Element *existing = FindElementById(options.id);
+  auto *existingDropDown =
+      existing ? dynamic_cast<DropDownElement *>(existing) : nullptr;
+  if (existingDropDown) {
+    if (IsDropDownOpen(existingDropDown))
+      CloseDropDown();
+  } else if (IsDropDownOpen()) {
+    CloseDropDown();
+  }
+  if (existing)
+    RemoveElements(options.id);
+  auto *element = new DropDownElement(
+      options.id, options.x, options.y,
+      options.width > 0 ? options.width : 160,
+      options.height > 0 ? options.height : 28);
+  PropertyParser::ApplyDropDownOptions(element, options);
+  m_Elements.push_back(std::unique_ptr<Element>(element));
+  m_TrackedElements.insert(element);
+  if (!element->GetId().empty())
+    m_ElementIndex[element->GetId()] = element;
+  UpdateContainerForElement(element, options.containerId);
+  Redraw();
+}
+
+void Widget::NotifyDropDownChange(DropDownElement *element) {
+  if (!element)
+    return;
+  const std::wstring value = element->SelectedValue();
+  Redraw();
+  if (element->m_OnChangeCallbackId != -1) {
+    JSEngine::CallEventCallbackWithText(element->m_OnChangeCallbackId, this,
+                                        value);
+    return;
+  }
+  if (m_InputSink)
+    m_InputSink->OnElementMouseUp(this, element, 0, 0);
+}
+
+void Widget::AddComboBox(const PropertyParser::ComboBoxOptions &options) {
+  if (options.id.empty())
+    return;
+  Element *existing = FindElementById(options.id);
+  auto *existingCombo =
+      existing ? dynamic_cast<ComboBoxElement *>(existing) : nullptr;
+  if (existingCombo) {
+    if (IsComboBoxOpen(existingCombo))
+      CloseComboBox();
+  } else if (IsComboBoxOpen()) {
+    CloseComboBox();
+  }
+  if (existing)
+    RemoveElements(options.id);
+  auto *element = new ComboBoxElement(
+      options.id, options.x, options.y,
+      options.width > 0 ? options.width : 180,
+      options.height > 0 ? options.height : 30);
+  PropertyParser::ApplyComboBoxOptions(element, options);
+  m_Elements.push_back(std::unique_ptr<Element>(element));
+  m_TrackedElements.insert(element);
+  if (!element->GetId().empty())
+    m_ElementIndex[element->GetId()] = element;
+  UpdateContainerForElement(element, options.containerId);
+  Redraw();
+}
+
+void Widget::NotifyComboBoxChange(ComboBoxElement *element) {
+  if (!element)
+    return;
+  const std::wstring value = element->SelectedValue();
+  Redraw();
+  if (element->m_OnSelectCallbackId != -1) {
+    JSEngine::CallEventCallbackWithText(element->m_OnSelectCallbackId, this,
+                                        value);
+  }
+  if (element->m_OnChangeCallbackId != -1) {
+    JSEngine::CallEventCallbackWithText(element->m_OnChangeCallbackId, this,
+                                        value);
+    return;
+  }
+  if (m_InputSink)
+    m_InputSink->OnElementMouseUp(this, element, 0, 0);
+}
+
 void Widget::OpenColorPicker(ColorPickerElement *colorPicker) {
   if (!colorPicker)
     return;
+  CloseDropDown();
   if (m_ColorPickerPopup)
     m_ColorPickerPopup->Close();
   m_ColorPickerPopup = std::make_unique<ColorPickerPopup>(this, colorPicker);
@@ -2396,6 +2854,7 @@ void Widget::CloseColorPicker() {
   if (m_ColorPickerPopup) {
     m_ColorPickerPopup->Close();
     m_ColorPickerPopup.reset();
+    Redraw();
   }
 }
 
@@ -2409,6 +2868,116 @@ bool Widget::IsColorPickerOpen(const ColorPickerElement *colorPicker) const {
 
 bool Widget::IsColorPickerEyedropperActive() const {
   return m_ColorPickerPopup && m_ColorPickerPopup->IsEyedropperActive();
+}
+
+void Widget::OpenOptionList(IOptionListHost *host) {
+  if (!host)
+    return;
+  Element *elem = host->GetElement();
+  if (!elem)
+    return;
+
+  // Only one popup of any kind may hold the outside-click hook.
+  CloseColorPicker();
+  Element *previous =
+      m_OptionListPopup ? m_OptionListPopup->GetElement() : nullptr;
+  const bool sameOpen = previous == elem && IsOptionListOpen(elem);
+  if (!sameOpen && previous) {
+    if (auto *dd = dynamic_cast<DropDownElement *>(previous))
+      dd->m_Open = false;
+    else if (auto *cb = dynamic_cast<ComboBoxElement *>(previous))
+      cb->m_Open = false;
+  }
+  if (sameOpen) {
+    if (m_OptionListPopup) {
+      m_OptionListPopup->ReloadOptions();
+    }
+    return;
+  }
+  if (m_OptionListPopup)
+    m_OptionListPopup->Close();
+
+  m_OptionListPopup = std::make_unique<OptionListPopup>(this, host);
+  if (auto *dd = dynamic_cast<DropDownElement *>(elem))
+    dd->m_Open = true;
+  else if (auto *cb = dynamic_cast<ComboBoxElement *>(elem))
+    cb->m_Open = true;
+
+  Redraw();
+  m_OptionListPopup->Show();
+}
+
+void Widget::CloseOptionList() {
+  if (m_OptionListPopup) {
+    if (Element *target = m_OptionListPopup->GetElement()) {
+      if (auto *dd = dynamic_cast<DropDownElement *>(target)) {
+        dd->m_Open = false;
+        dd->m_Hovered = false;
+      } else if (auto *cb = dynamic_cast<ComboBoxElement *>(target)) {
+        cb->m_Open = false;
+        cb->m_Hovered = false;
+        cb->m_HoveredChevron = false;
+      }
+    }
+    m_OptionListPopup->Close();
+    m_OptionListPopup.reset();
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    if (m_hWnd)
+      PostMessage(m_hWnd, WM_SETCURSOR, (WPARAM)m_hWnd,
+                  MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+  }
+}
+
+void Widget::RefreshOptionList(IOptionListHost *host) {
+  if (!m_OptionListPopup || !m_OptionListPopup->IsOpen())
+    return;
+  if (host && m_OptionListPopup->GetElement() != host->GetElement())
+    return;
+  m_OptionListPopup->ReloadOptions();
+}
+
+bool Widget::IsOptionListOpen(const Element *element) const {
+  if (!m_OptionListPopup || !m_OptionListPopup->IsOpen())
+    return false;
+  if (element)
+    return m_OptionListPopup->GetElement() == element;
+  return true;
+}
+
+void Widget::OpenDropDown(DropDownElement *dropDown) {
+  if (!dropDown || dropDown->m_Disabled)
+    return;
+  OpenOptionList(dropDown);
+}
+
+void Widget::CloseDropDown() {
+  CloseOptionList();
+}
+
+bool Widget::IsDropDownOpen(const DropDownElement *dropDown) const {
+  return IsOptionListOpen(dropDown);
+}
+
+void Widget::SyncDropDownScrollTop(const DropDownElement *dropDown, int index) {
+  if (!m_OptionListPopup || !m_OptionListPopup->IsOpen())
+    return;
+  if (dropDown && m_OptionListPopup->GetElement() != dropDown)
+    return;
+  m_OptionListPopup->ScrollIntoView(index);
+}
+
+void Widget::OpenComboBox(ComboBoxElement *comboBox) {
+  if (!comboBox || comboBox->m_Disabled)
+    return;
+  OpenOptionList(comboBox);
+}
+
+void Widget::CloseComboBox() {
+  CloseOptionList();
+}
+
+bool Widget::IsComboBoxOpen(const ComboBoxElement *comboBox) const {
+  return IsOptionListOpen(comboBox);
 }
 
 void Widget::OpenColorPickerEyedropper(ColorPickerElement *colorPicker) {
@@ -2494,6 +3063,13 @@ void Widget::BlurInputBox(InputBoxElement *inputElem) {
     focusedInput->SetFocus(false);
   if (onBlurCallbackId != -1)
     JSEngine::CallEventCallback(onBlurCallbackId, this, nullptr);
+  else if (isTracked && m_InputSink) {
+    m_InputSink->OnInputCommitted(this, focusedInput);
+    // The sink defers its own teardown to the end of this callback, which can
+    // delete this widget; nothing below may run on a freed instance.
+    if (!Widget::IsValid(this))
+      return;
+  }
 
   Redraw();
 }
@@ -2819,8 +3395,10 @@ bool Widget::HitTestContainerScrollbar(int x, int y,
                                (2.0f * btnSize) -
                                (hasHoriz ? (baseHorizW + inset) : 0.0f));
 
-      const float sbRight = (float)(bounds.X + bounds.Width) - inset;
-      const float sbLeft = sbRight - hitVertW;
+      const bool onLeft = element->GetScrollbarOnLeft();
+      const float sbLeft = onLeft ? (float)bounds.X + inset
+                                  : (float)(bounds.X + bounds.Width) - inset - hitVertW;
+      const float sbRight = sbLeft + hitVertW;
       const float fullTop = (float)bounds.Y + inset;
       const float fullBottom = (float)(bounds.Y + bounds.Height) - inset -
                                (hasHoriz ? (baseHorizW + inset) : 0.0f);
@@ -3072,6 +3650,48 @@ void Widget::ApplyParsedPropertiesToElement(Element *element, JSContext *ctx,
     PropertyParser::ApplyAreaGraphOptions(
         static_cast<AreaGraphElement *>(element), parsed);
     UpdateContainerForElement(element, parsed.containerId);
+  } else if (element->GetType() == ELEMENT_TOGGLE_SWITCH) {
+    PropertyParser::ToggleSwitchOptions parsed;
+    PropertyParser::PreFillToggleSwitchOptions(
+        parsed, static_cast<ToggleSwitchElement *>(element));
+    PropertyParser::ParseToggleSwitchOptions(ctx, options, parsed, baseDir);
+    PropertyParser::ApplyToggleSwitchOptions(
+        static_cast<ToggleSwitchElement *>(element), parsed);
+    UpdateContainerForElement(element, parsed.containerId);
+  } else if (element->GetType() == ELEMENT_CHECK_BOX) {
+    PropertyParser::CheckBoxOptions parsed;
+    PropertyParser::PreFillCheckBoxOptions(parsed,
+                                          static_cast<CheckBoxElement *>(element));
+    PropertyParser::ParseCheckBoxOptions(ctx, options, parsed, baseDir);
+    PropertyParser::ApplyCheckBoxOptions(static_cast<CheckBoxElement *>(element),
+                                         parsed);
+    UpdateContainerForElement(element, parsed.containerId);
+  } else if (element->GetType() == ELEMENT_SLIDER) {
+    PropertyParser::SliderOptions parsed;
+    PropertyParser::PreFillSliderOptions(parsed,
+                                         static_cast<SliderElement *>(element));
+    PropertyParser::ParseSliderOptions(ctx, options, parsed, baseDir);
+    PropertyParser::ApplySliderOptions(static_cast<SliderElement *>(element),
+                                       parsed);
+    UpdateContainerForElement(element, parsed.containerId);
+  } else if (element->GetType() == ELEMENT_DROPDOWN) {
+    DropDownElement *dropDown = static_cast<DropDownElement *>(element);
+    PropertyParser::DropDownOptions parsed;
+    PropertyParser::PreFillDropDownOptions(parsed, dropDown);
+    PropertyParser::ParseDropDownOptions(ctx, options, parsed, baseDir);
+    PropertyParser::ApplyDropDownOptions(dropDown, parsed);
+    if (IsDropDownOpen(dropDown))
+      RefreshOptionList(dropDown);
+    UpdateContainerForElement(element, parsed.containerId);
+  } else if (element->GetType() == ELEMENT_COMBOBOX) {
+    ComboBoxElement *combo = static_cast<ComboBoxElement *>(element);
+    PropertyParser::ComboBoxOptions parsed;
+    PropertyParser::PreFillComboBoxOptions(parsed, combo);
+    PropertyParser::ParseComboBoxOptions(ctx, options, parsed, baseDir);
+    PropertyParser::ApplyComboBoxOptions(combo, parsed);
+    if (IsComboBoxOpen(combo))
+      RefreshOptionList(combo);
+    UpdateContainerForElement(element, parsed.containerId);
   }
 }
 
@@ -3132,6 +3752,19 @@ void Widget::ClearElementReferences(Element *element) {
     m_IsElementDragging = false;
     if (m_hWnd && GetCapture() == m_hWnd && !m_IsDragging)
       ReleaseCapture();
+  }
+  if (SliderElement *slider = dynamic_cast<SliderElement *>(element)) {
+    if (slider == m_SliderDragElement)
+      m_SliderDragElement = nullptr;
+    if (slider == m_FocusedSlider)
+      m_FocusedSlider = nullptr;
+  }
+  if (DropDownElement *dropDown = dynamic_cast<DropDownElement *>(element)) {
+    if (dropDown == m_FocusedDropDown)
+      m_FocusedDropDown = nullptr;
+    if (IsDropDownOpen(dropDown))
+      CloseDropDown();
+    dropDown->m_Open = false;
   }
   if (element == m_ScrollbarDragContainer) {
     m_ScrollbarDragContainer = nullptr;
@@ -3306,6 +3939,43 @@ void Widget::SetContextMenu(const std::vector<MenuItem> &menu) {
 
 // Clear all custom context menu items.
 void Widget::ClearContextMenu() { m_ContextMenu.clear(); }
+
+void Widget::SetSettingsSchema(std::vector<WidgetSetting> schema) {
+  // Wrap old flat-array call into a single "Settings" tab for the new API
+  WidgetSettingsCatalog catalog;
+  catalog.showWindowTab = true;
+  if (!schema.empty()) {
+    WidgetSettingsTab tab;
+    tab.label = L"Settings";
+    tab.settings = schema;
+    catalog.tabs.push_back(std::move(tab));
+    catalog.schema = std::move(schema);
+    catalog.hasSchema = true;
+  }
+  // Preserve existing values
+  catalog.values = std::move(m_Settings.values);
+  SetSettingsCatalog(std::move(catalog));
+}
+
+void Widget::SetSettingsCatalog(WidgetSettingsCatalog catalog) {
+  // Preserve values for any settings that still exist
+  std::unordered_map<std::wstring, std::wstring> kept;
+  for (const WidgetSetting &setting : catalog.schema) {
+    auto it = m_Settings.values.find(setting.id);
+    if (it != m_Settings.values.end())
+      kept.emplace(it->first, it->second);
+  }
+  catalog.values = std::move(kept);
+  m_Settings = std::move(catalog);
+  if (m_Settings.hasSchema &&
+      (m_Options.id.empty() || m_Options.id == L"widget")) {
+    Logging::Log(LogLevel::Warn,
+                 L"[novadesk] Widget settings declared with default/empty id "
+                 L"'%s'; values will be shared with other widgets using the "
+                 L"same id.",
+                 m_Options.id.c_str());
+  }
+}
 
 // Redraw the widget window to reflect content changes.
 void Widget::Redraw() {
@@ -3756,6 +4426,79 @@ void Widget::RebuildSpatialGrid() {
   }
 }
 
+DropDownElement *Widget::TopDropDownAt(int x, int y) {
+  // Mirrors the mouse-move scan: spatial-grid cells are built from
+  // non-contained elements only, so children have to be reached through their
+  // container.
+  auto Scan = [&](int px, int py) -> DropDownElement * {
+    if (static_cast<int>(m_Elements.size()) > GRID_THRESHOLD) {
+      RebuildSpatialGrid();
+      const int cx = px / GRID_CELL_SIZE;
+      const int cy = py / GRID_CELL_SIZE;
+      const int64_t key =
+          (static_cast<int64_t>(cx) << 32) | static_cast<uint32_t>(cy);
+      auto cellIt = m_SpatialGrid.find(key);
+      if (cellIt == m_SpatialGrid.end())
+        return nullptr;
+      for (Element *el : cellIt->second) {
+        Element *child = nullptr;
+        Element *unusedAction = nullptr;
+        Element *unusedMouse = nullptr;
+        Element *unusedTip = nullptr;
+        if (el->IsContainer() &&
+            HitTestContainerChildrenDetailed(el, px, py, WM_LBUTTONDOWN, 0,
+                                             child, unusedAction, unusedMouse,
+                                             unusedTip) &&
+            child) {
+          if (auto *dd = dynamic_cast<DropDownElement *>(child))
+            return dd;
+        }
+        if (auto *dd = dynamic_cast<DropDownElement *>(el))
+          if (dd->HitTest(px, py))
+            return dd;
+      }
+      return nullptr;
+    }
+    for (auto it = m_Elements.rbegin(); it != m_Elements.rend(); ++it) {
+      Element *el = it->get();
+      if (!el->IsVisible())
+        continue;
+      if (el->IsContained())
+        continue;
+      if (el->IsContainer()) {
+        Element *child = nullptr;
+        Element *unusedAction = nullptr;
+        Element *unusedMouse = nullptr;
+        Element *unusedTip = nullptr;
+        if (HitTestContainerChildrenDetailed(el, px, py, WM_LBUTTONDOWN, 0,
+                                             child, unusedAction, unusedMouse,
+                                             unusedTip) &&
+            child) {
+          if (auto *dd = dynamic_cast<DropDownElement *>(child))
+            return dd;
+        }
+      }
+      if (auto *dd = dynamic_cast<DropDownElement *>(el))
+        if (dd->HitTest(px, py))
+          return dd;
+    }
+    return nullptr;
+  };
+
+  POINT cursor{};
+  GetCursorPos(&cursor);
+  if (m_hWnd)
+    ScreenToClient(m_hWnd, &cursor);
+  if (auto *hit = Scan(cursor.x, cursor.y))
+    return hit;
+  // A press outside the layered window's bounds never reaches WndProc, so this
+  // only ever re-tests the same point; keep the caller's coordinates as a
+  // fallback when no HWND exists yet.
+  if (m_hWnd)
+    return nullptr;
+  return Scan(x, y);
+}
+
 bool Widget::IsTrackedElement(Element *el) const {
   if (!el)
     return false;
@@ -3796,8 +4539,12 @@ void Widget::StampInteractiveBounds(Element *element, int offsetX, int offsetY,
   }
 
   if (element->IsContainer()) {
+    // Children are rendered at (absLeft - scrollX, absTop - scrollY) relative
+    // to the container's top-left, so pass the scroll-adjusted origin.
+    const int childOffsetX = absLeft - element->GetScrollX();
+    const int childOffsetY = absTop  - element->GetScrollY();
     for (Element *child : element->GetContainerItems()) {
-      StampInteractiveBounds(child, absLeft, absTop, pvBits, surfW, surfH);
+      StampInteractiveBounds(child, childOffsetX, childOffsetY, pvBits, surfW, surfH);
     }
   }
 }
@@ -3953,6 +4700,21 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
   Element *mouseActionElement = nullptr;
   Element *toolTipElement = nullptr;
 
+  // An element is normally an action target only when it has a JS callback.
+  // Widgets with an input sink (the settings panel) route callback-less
+  // clicks to that sink instead, so every element counts as an action target.
+  const bool sinkHandlesClicks =
+      m_InputSink && message == WM_LBUTTONUP && !m_Options.scriptPath.empty();
+
+  // A slider grabs the mouse on button-down and drags to completion, so it
+  // must own hover/action dispatch even without any JS callbacks.
+  auto IsInteractiveControl = [](Element *el) {
+    return el && (dynamic_cast<SliderElement *>(el) ||
+                  dynamic_cast<ToggleSwitchElement *>(el) ||
+                  dynamic_cast<CheckBoxElement *>(el) ||
+                  dynamic_cast<DropDownElement *>(el));
+  };
+
   // Use the spatial grid for large element counts; fall back to linear scan
   // for small counts where the hash-lookup overhead exceeds the savings.
   if (static_cast<int>(m_Elements.size()) > GRID_THRESHOLD) {
@@ -3986,9 +4748,16 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (el->HitTest(x, y)) {
           if (!hitElement)
             hitElement = el;
-          if (!actionElement && el->HasAction(message, wParam))
+          if (!actionElement &&
+              (el->HasAction(message, wParam) ||
+               (sinkHandlesClicks && !dynamic_cast<DropDownElement *>(el)) ||
+               ((message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE) &&
+                IsInteractiveControl(el))))
             actionElement = el;
-          if (!mouseActionElement && el->HasMouseAction())
+          if (!mouseActionElement &&
+              (el->HasMouseAction() ||
+               ((message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE) &&
+                IsInteractiveControl(el))))
             mouseActionElement = el;
           if (!toolTipElement && el->HasToolTip())
             toolTipElement = el;
@@ -4028,9 +4797,16 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
       if (el->HitTest(x, y)) {
         if (!hitElement)
           hitElement = el;
-        if (!actionElement && el->HasAction(message, wParam))
+        if (!actionElement &&
+            (el->HasAction(message, wParam) ||
+             (sinkHandlesClicks && !dynamic_cast<DropDownElement *>(el)) ||
+             ((message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE) &&
+              IsInteractiveControl(el))))
           actionElement = el;
-        if (!mouseActionElement && el->HasMouseAction())
+        if (!mouseActionElement &&
+            (el->HasMouseAction() ||
+             ((message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE) &&
+              IsInteractiveControl(el))))
           mouseActionElement = el;
         if (!toolTipElement && el->HasToolTip())
           toolTipElement = el;
@@ -4049,6 +4825,11 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     Element *hoverElement =
         actionElement ? actionElement
                       : (mouseActionElement ? mouseActionElement : hitElement);
+    // A scriptless widget with an input sink (the settings panel) treats
+    // every element as an action target, which would let display-only labels
+    // steal hover; use the frontmost real hit instead.
+    if (m_InputSink && m_Options.scriptPath.empty() && hitElement)
+      hoverElement = hitElement;
     // Keep the previous interactive owner only when the newly hit element is
     // a display-only overlay.  Do not let a large, previously hovered
     // element mask a newer frontmost control (such as a dropdown option).
@@ -4060,10 +4841,15 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         m_MouseOverElement->HitTest(x, y)) {
       hoverElement = m_MouseOverElement;
     }
+    // A slider owns its press from WM_LBUTTONDOWN through the release, so it
+    // stays the hover/cursor target even while the pointer leaves its bounds.
+    if (m_SliderDragElement && IsTrackedElement(m_SliderDragElement))
+      hoverElement = m_SliderDragElement;
     Element *nextToolTipElement =
         toolTipElement ? toolTipElement : hoverElement;
 
     if (hoverElement != m_MouseOverElement) {
+      Element *previousMouseOver = m_MouseOverElement;
       if (m_MouseOverElement && IsTrackedElement(m_MouseOverElement)) {
         m_MouseOverElement->m_IsMouseOver = false;
         int leaveId = m_MouseOverElement->m_OnMouseLeaveCallbackId;
@@ -4071,6 +4857,8 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
           JSEngine::MouseEventData leaveData =
               buildElementEventData(m_MouseOverElement);
           JSEngine::CallEventCallback(leaveId, this, &leaveData);
+        } else if (m_InputSink) {
+          m_InputSink->OnElementHoverChanged(this, m_MouseOverElement, false);
         }
 
         // If callback cleared the elements or deleted
@@ -4098,6 +4886,8 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
           JSEngine::MouseEventData overData =
               buildElementEventData(hoverElement);
           JSEngine::CallEventCallback(overId, this, &overData);
+        } else if (m_InputSink) {
+          m_InputSink->OnElementHoverChanged(this, hoverElement, true);
         }
 
         // Re-verify after callback
@@ -4136,6 +4926,76 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
       // different action state
       PostMessage(m_hWnd, WM_SETCURSOR, (WPARAM)m_hWnd,
                   MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+
+      // Interactive controls (switches, check boxes, sliders) track hover
+      // themselves: hover ownership can sit with an overlaying element, which
+      // would otherwise freeze the knob/mark mid-animation until the pointer
+      // leaves. Paints are opaque, so a control hovered behind another element
+      // must not light up.
+      Element *checkedHovered = nullptr;
+      if (hitElement && dynamic_cast<ToggleSwitchElement *>(hitElement))
+        checkedHovered = hitElement;
+      if (!checkedHovered && hitElement &&
+          dynamic_cast<CheckBoxElement *>(hitElement))
+        checkedHovered = hitElement;
+      if (!checkedHovered && hitElement &&
+          dynamic_cast<SliderElement *>(hitElement))
+        checkedHovered = hitElement;
+      if (!checkedHovered && hitElement &&
+          dynamic_cast<DropDownElement *>(hitElement))
+        checkedHovered = hitElement;
+      if (!checkedHovered && hoverElement && hitElement != m_MouseOverElement) {
+        if (dynamic_cast<ToggleSwitchElement *>(hoverElement) ||
+            dynamic_cast<CheckBoxElement *>(hoverElement) ||
+            dynamic_cast<SliderElement *>(hoverElement) ||
+            dynamic_cast<DropDownElement *>(hoverElement))
+          checkedHovered = hoverElement;
+      }
+      // A dragged slider keeps its hover highlight for the whole press.
+      if (m_SliderDragElement && IsTrackedElement(m_SliderDragElement))
+        checkedHovered = m_SliderDragElement;
+      for (const auto &elem : m_Elements) {
+        auto *sw = dynamic_cast<ToggleSwitchElement *>(elem.get());
+        if (sw && sw->m_Hovered != (sw == checkedHovered)) {
+          sw->m_Hovered = (sw == checkedHovered);
+          needRedraw = true;
+        }
+        if (auto *cb = dynamic_cast<CheckBoxElement *>(elem.get())) {
+          if (cb->m_Hovered != (cb == checkedHovered)) {
+            cb->m_Hovered = (cb == checkedHovered);
+            needRedraw = true;
+          }
+        }
+        if (auto *sl = dynamic_cast<SliderElement *>(elem.get())) {
+          if (sl->m_Hovered != (sl == checkedHovered)) {
+            sl->m_Hovered = (sl == checkedHovered);
+            needRedraw = true;
+          }
+        }
+        if (auto *dd = dynamic_cast<DropDownElement *>(elem.get())) {
+          const bool hovered = (dd == checkedHovered);
+          // The open border colour outranks hover, so keep it in step with the
+          // popup even when the pointer has already left the control.
+          const bool open = IsDropDownOpen(dd);
+          if (dd->m_Hovered != hovered || dd->m_Open != open) {
+            dd->m_Hovered = hovered;
+            dd->m_Open = open;
+            needRedraw = true;
+          }
+        }
+        if (auto *combo = dynamic_cast<ComboBoxElement *>(elem.get())) {
+          const bool hovered = (combo == checkedHovered);
+          const bool open = IsComboBoxOpen(combo);
+          const bool hoveredChevron = hovered && combo->IsPointInChevron(x, y);
+          if (combo->m_Hovered != hovered || combo->m_Open != open ||
+              combo->m_HoveredChevron != hoveredChevron) {
+            combo->m_Hovered = hovered;
+            combo->m_Open = open;
+            combo->m_HoveredChevron = hoveredChevron;
+            needRedraw = true;
+          }
+        }
+      }
     }
 
     if (nextToolTipElement != m_TooltipElement) {
@@ -4225,10 +5085,16 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
           }
         }
         JSEngine::CallEventCallback(leaveId, this, &elementLeaveData);
+      } else if (m_InputSink) {
+        m_InputSink->OnElementHoverChanged(this, m_MouseOverElement, false);
       }
       m_MouseOverElement = nullptr;
       m_TooltipElement = nullptr;
     }
+    // Clear the cached cursor element so WM_SETCURSOR does not keep showing
+    // the hand cursor after the mouse has left the widget entirely.
+    m_CursorElement = nullptr;
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
     // Tooltip Update and kill timer
     m_Tooltip.Update(nullptr);
     KillTimer(m_hWnd, TIMER_TOOLTIP);
@@ -4244,7 +5110,11 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
   }
 
   // Dispatch Actions
-  if (actionElement && IsTrackedElement(actionElement)) {
+  // A slider press is handled entirely by the drag machinery below; skipping
+  // the generic dispatch keeps its down/up callbacks (if any) from stealing
+  // capture or starting an element drag.
+  if (!(message == WM_LBUTTONUP && m_SliderDragElement) &&
+      actionElement && IsTrackedElement(actionElement)) {
     int actionId = -1;
 
     switch (message) {
@@ -4367,6 +5237,18 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (!Widget::IsValid(this))
           return true;
       }
+    } else if (m_InputSink && message == WM_LBUTTONUP) {
+      // The element has no JS callback bound; forward the click to the
+      // installed input sink (settings panel) instead. DropDown elements
+      // are handled by OpenDropDown and commit exclusively via NotifyDropDownChange.
+      // The sink may synchronously destroy this widget (panel close), so
+      // nothing may touch instance state after the call unless it survived.
+      if (!dynamic_cast<DropDownElement *>(actionElement)) {
+        handled = true;
+        m_InputSink->OnElementMouseUp(this, actionElement, x, y);
+        if (!Widget::IsValid(this))
+          return true;
+      }
     }
   }
 
@@ -4380,6 +5262,8 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     actionElement = nullptr;
   if (!IsTrackedElement(mouseActionElement))
     mouseActionElement = nullptr;
+
+  // Dispatch Actions
 
   // Handle container scrolling via mouse wheel when not consumed by an element
   // action
@@ -4424,6 +5308,30 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
 
   // Dispatch drag actions (for slider-like interactions on any element).
   if (message == WM_LBUTTONDOWN) {
+    // A slider grabs the pointer first: pressing it starts a drag (with a
+    // jump to the press position) instead of arming container swipe/pan.
+    if (SliderElement *slider = dynamic_cast<SliderElement *>(hitElement)) {
+      m_FocusedSlider = slider;
+      handled = true;
+      if (!slider->m_Disabled) {
+        SetCapture(m_hWnd);
+        m_SliderDragElement = slider;
+        const bool changed = slider->BeginDrag(x, y);
+        needRedraw = true;
+        if (changed) {
+          NotifySliderChange(slider, /*isFinal=*/false);
+          if (!Widget::IsValid(this))
+            return true;
+          if (!IsTrackedElement(slider)) {
+            m_SliderDragElement = nullptr;
+            m_FocusedSlider = nullptr;
+          }
+        }
+      }
+    }
+  }
+
+  if (message == WM_LBUTTONDOWN && !handled) {
     // Check if scrollbar of a container was clicked
     ScrollbarHitResult sbHit;
     if (HitTestContainerScrollbar(x, y, sbHit)) {
@@ -4540,6 +5448,14 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     }
 
     if (!handled) {
+      // A press outside every control blurs the keyboard targets. Doing this
+      // here rather than in the input-box chain below means a callback fired
+      // from an earlier branch cannot suppress it by setting `handled`.
+      if (!hitElement || !dynamic_cast<SliderElement *>(hitElement))
+        m_FocusedSlider = nullptr;
+      if (!hitElement || !dynamic_cast<DropDownElement *>(hitElement))
+        m_FocusedDropDown = nullptr;
+
       // Helper: container has overflow that permits scrolling (OverflowX or Y
       // is not Hidden)
       auto isScrollContainer = [](Element *el) -> bool {
@@ -4548,6 +5464,10 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return el->GetOverflowX() != Element::OverflowMode::Hidden ||
                el->GetOverflowY() != Element::OverflowMode::Hidden;
       };
+
+      // Pressing a drop-down is a click on a control, not the start of a pan.
+      const bool dropDownPressed =
+          hitElement && dynamic_cast<DropDownElement *>(hitElement) != nullptr;
 
       // Initialize container swipe tracking
       Element *swipeTarget = hitElement;
@@ -4574,8 +5494,8 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
       }
       m_IsContainerSwiping = false;
-      m_SwipeContainer = swipeCont;
-      m_SwipeTargetElement = swipeTarget;
+      m_SwipeContainer = dropDownPressed ? nullptr : swipeCont;
+      m_SwipeTargetElement = dropDownPressed ? nullptr : swipeTarget;
       m_SwipeStartPos = {x, y};
       m_SwipeStartTime = GetTickCount();
       if (swipeCont)
@@ -4609,42 +5529,71 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
       }
 
-      // Input box focus + caret placement on click.
-      InputBoxElement *inputElem = dynamic_cast<InputBoxElement *>(hitElement);
-      if (inputElem) {
-        // Mouse focus supplies the exact caret position below. Do not first
-        // place a prefilled right-aligned input at its end, because that
-        // produces a visible right-to-left caret jump before HandleMouseDown.
-        FocusInputBox(inputElem, false, false);
-
-        // Focus/blur handlers can synchronously remove the clicked element or
-        // focus a different input.  Only use the pointer if it remains owned
-        // by this widget and is still the active input.
-        const auto inputElement = static_cast<Element *>(inputElem);
-        const bool inputStillFocused =
-            m_FocusedInputBox == inputElem &&
-            std::find_if(m_Elements.begin(), m_Elements.end(),
-                         [&](const auto &element) {
-                           return element.get() == inputElement;
-                         }) != m_Elements.end();
-        if (inputStillFocused) {
-          bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-          inputElem->HandleMouseDown(x, y, shift);
-          SetFocus();
-          SetCapture(m_hWnd);
-        }
-        handled = true;
-        needRedraw = true;
-      } else {
-        // Clicked outside any input box: blur the focused one.
-        if (m_FocusedInputBox) {
-          BlurInputBox();
+      // Input box / combo box focus + caret placement or popup toggle on click.
+      ComboBoxElement *comboElem = dynamic_cast<ComboBoxElement *>(hitElement);
+      if (comboElem) {
+        if (comboElem->m_Disabled) {
+          handled = true;
           needRedraw = true;
+        } else if (comboElem->IsPointInChevron(x, y) || !comboElem->m_Editable) {
+          if (IsComboBoxOpen(comboElem)) {
+            CloseComboBox();
+          } else {
+            OpenComboBox(comboElem);
+          }
+          handled = true;
+          needRedraw = true;
+        } else {
+          FocusInputBox(comboElem, false, false);
+          const auto inputElement = static_cast<Element *>(comboElem);
+          const bool inputStillFocused =
+              m_FocusedInputBox == comboElem &&
+              std::find_if(m_Elements.begin(), m_Elements.end(),
+                           [&](const auto &element) {
+                             return element.get() == inputElement;
+                           }) != m_Elements.end();
+          if (inputStillFocused) {
+            bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            comboElem->HandleMouseDown(x, y, shift);
+            SetFocus();
+            SetCapture(m_hWnd);
+          }
+          handled = true;
+          needRedraw = true;
+        }
+      } else {
+        InputBoxElement *inputElem = dynamic_cast<InputBoxElement *>(hitElement);
+        if (inputElem) {
+          FocusInputBox(inputElem, false, false);
+          const auto inputElement = static_cast<Element *>(inputElem);
+          const bool inputStillFocused =
+              m_FocusedInputBox == inputElem &&
+              std::find_if(m_Elements.begin(), m_Elements.end(),
+                           [&](const auto &element) {
+                             return element.get() == inputElement;
+                           }) != m_Elements.end();
+          if (inputStillFocused) {
+            bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+            inputElem->HandleMouseDown(x, y, shift);
+            SetFocus();
+            SetCapture(m_hWnd);
+          }
+          handled = true;
+          needRedraw = true;
+        } else {
+          // Clicked outside any input box: blur the focused one.
+          if (m_FocusedInputBox) {
+            BlurInputBox();
+            needRedraw = true;
+          }
         }
       }
 
       Element *dragTarget = actionElement ? actionElement : hitElement;
-      if (dragTarget && dragTarget->HasDragAction()) {
+      if (dragTarget && (dynamic_cast<DropDownElement *>(dragTarget) ||
+                         dynamic_cast<ComboBoxElement *>(dragTarget)))
+        dragTarget = nullptr;
+      if (!m_SliderDragElement && dragTarget && dragTarget->HasDragAction()) {
         m_DragElement = dragTarget;
         m_IsElementDragging = true;
         SetCapture(m_hWnd);
@@ -4668,8 +5617,24 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
       needRedraw = true;
     }
   } else if (message == WM_MOUSEMOVE) {
+    // Handle an active slider drag before any hover/pan machinery.
+    if (m_SliderDragElement && IsTrackedElement(m_SliderDragElement)) {
+      SliderElement *slider = m_SliderDragElement;
+      const bool changed = slider->UpdateDrag(x, y);
+      handled = true;
+      needRedraw = true;
+      if (changed) {
+        NotifySliderChange(slider, /*isFinal=*/false);
+        if (!Widget::IsValid(this))
+          return true;
+        if (!IsTrackedElement(slider)) {
+          m_SliderDragElement = nullptr;
+          m_FocusedSlider = nullptr;
+        }
+      }
+    }
     // Handle scrollbar dragging
-    if (m_IsScrollbarDragging && m_ScrollbarDragContainer) {
+    else if (m_IsScrollbarDragging && m_ScrollbarDragContainer) {
       int delta =
           (m_ScrollbarDragIsVertical ? y : x) - m_ScrollbarDragStartMouse;
       float thumbTravel =
@@ -4739,6 +5704,33 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
       needRedraw = true;
     }
   } else if (message == WM_LBUTTONUP) {
+    // A suppression flag may have been set at WM_LBUTTONDOWN time (when a
+    // popup was open). Snapshot and clear it now so it never leaks into a
+    // subsequent click even if the mouse-up lands outside any dropdown.
+    const bool suppressDropDownOpen = m_SuppressNextDropDownOpen;
+    m_SuppressNextDropDownOpen = false;
+
+    // Finish an active slider drag: commit onChange when the value moved.
+    bool sliderConsumed = false;
+    if (m_SliderDragElement) {
+      SliderElement *slider =
+          IsTrackedElement(m_SliderDragElement) ? m_SliderDragElement
+                                                : nullptr;
+      m_SliderDragElement = nullptr;
+      if (slider) {
+        sliderConsumed = true;
+        const bool moved = slider->GetValue() != slider->DragStartValue();
+        slider->EndDrag();
+        handled = true;
+        needRedraw = true;
+        if (moved) {
+          NotifySliderChange(slider, /*isFinal=*/true);
+          if (!Widget::IsValid(this))
+            return true;
+        }
+      }
+    }
+
     if (m_ScrollbarActivePart != ScrollbarHitPart::None) {
       m_ScrollbarActivePart = ScrollbarHitPart::None;
       KillTimer(m_hWnd, TIMER_SCROLLBAR_BUTTON);
@@ -4779,15 +5771,94 @@ bool Widget::HandleMouseMessage(UINT message, WPARAM wParam, LPARAM lParam) {
       m_FocusedInputBox->HandleMouseUp();
     }
 
+    DropDownElement *dropDown = dynamic_cast<DropDownElement *>(hitElement);
+    if (dropDown && !m_IsElementDragging && !sliderConsumed) {
+      // A press on the control is consumed even when disabled, so the click
+      // never falls through to the widget's own mouse-down handlers.
+      handled = true;
+      if (!dropDown->m_Disabled) {
+        // If a popup was open when the mouse button went down, the popup
+        // already consumed that press and closed itself. The WM_LBUTTONUP
+        // that arrives here is the tail of that same click, not a new
+        // user intent — suppress the open so the popup does not immediately
+        // reappear on whichever dropdown sits at that screen position.
+        if (!suppressDropDownOpen) {
+          if (actionElement == dropDown)
+            actionElement = nullptr;
+          const bool wasOpen = IsDropDownOpen(dropDown);
+          m_FocusedDropDown = dropDown;
+          if (wasOpen) {
+            // Toggle-close behaves like a dismissal, not a cancel.
+            CloseDropDown();
+            needRedraw = true;
+          } else {
+            OpenDropDown(dropDown);
+            if (!Widget::IsValid(this))
+              return true;
+            needRedraw = true;
+          }
+        }
+      }
+    }
+
     ColorPickerElement *colorPicker =
         dynamic_cast<ColorPickerElement *>(hitElement);
-    if (colorPicker && !m_IsElementDragging) {
+    if (colorPicker && !m_IsElementDragging && !sliderConsumed) {
       if (m_ColorPickerPopup)
         m_ColorPickerPopup->Close();
       m_ColorPickerPopup =
           std::make_unique<ColorPickerPopup>(this, colorPicker);
       m_ColorPickerPopup->Show();
       handled = true;
+    }
+
+    CheckBoxElement *checkBox = dynamic_cast<CheckBoxElement *>(hitElement);
+    if (checkBox && !m_IsElementDragging && !sliderConsumed) {
+      // The sink only routes clicks on its exclusive topmost hit; a check
+      // box behind another element must not commit through the sink.
+      if (actionElement == checkBox)
+        actionElement = nullptr;
+      const bool consumedBySink = hitElement == checkBox && m_InputSink &&
+                                  !m_Options.scriptPath.empty();
+      if (!consumedBySink) {
+        handled = true;
+        needRedraw = true;
+        ToggleCheckBox(checkBox);
+        if (!Widget::IsValid(this))
+          return true;
+      } else {
+        // Sink path: element has NOT been toggled yet — sink handles Toggle().
+        handled = true;
+        m_InputSink->OnElementMouseUp(this, checkBox, x, y);
+        if (!Widget::IsValid(this))
+          return true;
+      }
+    }
+
+    ToggleSwitchElement *toggleSwitch =
+        dynamic_cast<ToggleSwitchElement *>(hitElement);
+    if (toggleSwitch && !m_IsElementDragging && !sliderConsumed) {
+      // The sink only routes clicks on its exclusive topmost hit; a switch
+      // behind another element must not commit through the sink.
+      if (actionElement == toggleSwitch)
+        actionElement = nullptr;
+      const bool consumedBySink =
+          hitElement == toggleSwitch && m_InputSink &&
+          !m_Options.scriptPath.empty();
+      if (!consumedBySink) {
+        handled = true;
+        needRedraw = true;
+        ToggleToggleSwitch(toggleSwitch);
+        if (!Widget::IsValid(this))
+          return true;
+      } else {
+        // Sink path: the element has NOT been toggled yet — the sink's
+        // OnElementMouseUp handler is responsible for calling Toggle() itself.
+        handled = true;
+        m_InputSink->OnElementMouseUp(this, toggleSwitch, x, y);
+        if (!Widget::IsValid(this))
+          return true;
+      }
     }
 
     if (m_IsElementDragging && IsTrackedElement(m_DragElement)) {
@@ -4831,7 +5902,7 @@ void Widget::OnContextMenu() {
 
   const int cmd = WidgetContextMenuHelper::ShowContextMenu(
       m_hWnd, m_ContextMenu, m_ShowDefaultContextMenuItems, m_WindowZPosition,
-      m_Options);
+      m_Options, m_Settings.hasSchema);
   WidgetContextMenuHelper::HandleContextCommand(*this, cmd);
 }
 

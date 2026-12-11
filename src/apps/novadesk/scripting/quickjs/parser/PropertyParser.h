@@ -26,6 +26,11 @@ class GeneralImage;
 class ElementLayoutBox;
 class InputBoxElement;
 class ColorPickerElement;
+class ToggleSwitchElement;
+class CheckBoxElement;
+class SliderElement;
+class DropDownElement;
+class ComboBoxElement;
 
 /**
  * @brief Parses JavaScript objects into C++ option structs for element
@@ -94,6 +99,29 @@ void ParseInputBoxOptions(JSContext *ctx, JSValueConst obj,
 void ParseColorPickerOptions(JSContext *ctx, JSValueConst obj,
                              ColorPickerOptions &options,
                              const std::wstring &baseDir = L"");
+void ParseToggleSwitchOptions(JSContext *ctx, JSValueConst obj,
+                              ToggleSwitchOptions &options,
+                              const std::wstring &baseDir = L"");
+void ParseCheckBoxOptions(JSContext *ctx, JSValueConst obj,
+                          CheckBoxOptions &options,
+                          const std::wstring &baseDir = L"");
+void ParseSliderOptions(JSContext *ctx, JSValueConst obj,
+                        SliderOptions &options,
+                        const std::wstring &baseDir = L"");
+void ParseDropDownOptions(JSContext *ctx, JSValueConst obj,
+                          DropDownOptions &options,
+                          const std::wstring &baseDir = L"");
+void ParseComboBoxOptions(JSContext *ctx, JSValueConst obj,
+                          ComboBoxOptions &options,
+                          const std::wstring &baseDir = L"");
+
+/// Parses a widget settings schema array (`[{id, label, type, ...}]`).
+/// @return True if at least one valid setting was parsed.
+bool ParseSettingsSchema(JSContext *ctx, JSValueConst arr,
+                         std::vector<WidgetSetting> &out);
+
+bool ParseSettingsConfig(JSContext *ctx, JSValueConst val,
+                         WidgetSettingsCatalog &catalog);
 
 // ============================================================================
 // Apply Functions (Options Struct -> Element)
@@ -121,6 +149,15 @@ void ApplyInputBoxOptions(InputBoxElement *element,
                           const InputBoxOptions &options);
 void ApplyColorPickerOptions(ColorPickerElement *element,
                              const ColorPickerOptions &options);
+void ApplyToggleSwitchOptions(ToggleSwitchElement *element,
+                              const ToggleSwitchOptions &options);
+void ApplyCheckBoxOptions(CheckBoxElement *element,
+                          const CheckBoxOptions &options);
+void ApplySliderOptions(SliderElement *element, const SliderOptions &options);
+void ApplyDropDownOptions(DropDownElement *element,
+                          const DropDownOptions &options);
+void ApplyComboBoxOptions(ComboBoxElement *element,
+                          const ComboBoxOptions &options);
 
 // ============================================================================
 // PreFill Functions (Element -> Options Struct for incremental updates)
@@ -151,6 +188,15 @@ void PreFillAreaGraphOptions(AreaGraphOptions &options,
 void PreFillInputBoxOptions(InputBoxOptions &options, InputBoxElement *element);
 void PreFillColorPickerOptions(ColorPickerOptions &options,
                                ColorPickerElement *element);
+void PreFillToggleSwitchOptions(ToggleSwitchOptions &options,
+                                ToggleSwitchElement *element);
+void PreFillCheckBoxOptions(CheckBoxOptions &options,
+                            CheckBoxElement *element);
+void PreFillSliderOptions(SliderOptions &options, SliderElement *element);
+void PreFillDropDownOptions(DropDownOptions &options,
+                            DropDownElement *element);
+void PreFillComboBoxOptions(ComboBoxOptions &options,
+                            ComboBoxElement *element);
 
 // ============================================================================
 // General Image Options

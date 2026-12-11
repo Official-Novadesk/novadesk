@@ -183,6 +183,27 @@ bool LoadWICBitmapFromURL(const std::wstring &url, IWICBitmap **wicBitmap,
                           bool useExifOrientation = false);
 
 /**
+ * @brief HTTP validator and cache-directive metadata exchanged with
+ *        DownloadImageFromURL().
+ *
+ * The noStore/noCache/mustRevalidate flags are aggregated across the whole
+ * redirect chain (RFC 9111 evaluates each redirect response separately),
+ * while the raw header strings describe the final response.
+ */
+struct ImageHttpMeta {
+  std::wstring etag; ///< Response ETag header (empty if the server sent none).
+  std::wstring lastModified; ///< Response Last-Modified header.
+  bool notModified = false;  ///< True when the server answered 304.
+  std::wstring cacheControl; ///< Raw Cache-Control header of the final hop.
+  std::wstring date;         ///< Date header of the final hop.
+  std::wstring age;          ///< Age header of the final hop (seconds).
+  std::wstring expires;      ///< Expires header of the final hop.
+  bool noStore = false;      ///< no-store seen on any hop of the chain.
+  bool noCache = false;      ///< no-cache seen on any hop of the chain.
+  bool mustRevalidate = false; ///< must-revalidate seen on any hop.
+};
+
+/**
  * @brief Downloads image data from a URL.
  *
  * @param url The URL to download from.
@@ -191,6 +212,23 @@ bool LoadWICBitmapFromURL(const std::wstring &url, IWICBitmap **wicBitmap,
  * @return True if successful.
  */
 bool DownloadImageFromURL(const std::wstring &url, std::vector<BYTE> &buffer);
+
+/**
+ * @brief Downloads image data from a URL with HTTP validator support.
+ *
+ * @param url The URL to download from.
+ * @param buffer Receives the downloaded bytes (empty when 304).
+ * @param meta Optional out-param receiving response ETag/Last-Modified,
+ *             with notModified set when the server answered 304.
+ * @param ifNoneMatch Value to send as If-None-Match (empty to omit).
+ * @param ifModifiedSince Value to send as If-Modified-Since (empty to omit).
+ *
+ * @return True when the request succeeded (200 or 304).
+ */
+bool DownloadImageFromURL(const std::wstring &url, std::vector<BYTE> &buffer,
+                          ImageHttpMeta *meta,
+                          const std::wstring &ifNoneMatch,
+                          const std::wstring &ifModifiedSince);
 
 // ============================================================================
 // Conversion Helpers
